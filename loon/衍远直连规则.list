@@ -39,3 +39,9 @@ DOMAIN-SUFFIX,alibaba.com
 DOMAIN-SUFFIX,alipay.com
 DOMAIN-SUFFIX,ele.me
 DOMAIN-SUFFIX,mcd.cn
+
+# 每日检查发现误走代理（2026-12-27）
+DOMAIN-SUFFIX,sginput.qq.com
+DOMAIN-SUFFIX,sogou.com
+DOMAIN-SUFFIX,smartmidea.net
+DOMAIN-SUFFIX,tailscale.com
