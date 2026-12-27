@@ -1,7 +1,6 @@
 #!name=网易游戏 iOS 安卓官服与多渠道登录
 #!desc=【v1.0.0】不越狱使 iOS 原版网易客户端切换安卓官服与多渠道服，支持通用原生扫码登录。游戏/模式/记住扫码账号可在插件设置里选，添加渠道账号仍用网页面板。（衍远改版，上游 Naptila/netease-android，GPL-3.0）
 #!homepage=https://mgbsdk.matrix.netease.com/netease-panel
-#!openUrl=https://mgbsdk.matrix.netease.com/netease-panel
 
 [Argument]
 game = select,跟随面板,光·遇,明日之后,第五人格,阴阳师,蛋仔派对,实况足球,tag=游戏,desc=选游戏后模式与登录入口都按这个游戏
