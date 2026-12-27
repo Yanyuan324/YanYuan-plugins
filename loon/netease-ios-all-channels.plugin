@@ -6,7 +6,6 @@
 [Argument]
 game = select,跟随面板,光·遇,明日之后,第五人格,阴阳师,蛋仔派对,实况足球,tag=游戏,desc=选游戏后模式与登录入口都按这个游戏
 mode = select,跟随面板,官服iOS,官服安卓,4399,B站,华为,荣耀,VIVO,OPPO,应用宝微信,应用宝QQ,九游,快手,233乐园,tag=登录模式,desc=渠道服需先在登录面板添加账号
-panelUrl = input,"https://mgbsdk.matrix.netease.com/netease-panel",tag=渠道服登录面板,desc=添加或切换渠道账号时复制到 Safari 打开（需开启插件与 MitM）
 qrRemember = select,跟随面板,开启,关闭,tag=记住扫码账号,desc=开启后扫码账号持久化，重启游戏免扫码
 
 [Script]
