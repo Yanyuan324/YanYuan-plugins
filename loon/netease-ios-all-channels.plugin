@@ -1,0 +1,33 @@
+#!name=网易游戏 iOS 安卓官服与多渠道登录
+#!desc=不越狱使 iOS 原版网易客户端切换安卓官服与多渠道服，支持通用原生扫码登录。游戏/模式/记住扫码账号可在插件设置里选，添加渠道账号仍用网页面板。（衍远改版，上游 Naptila/netease-android，GPL-3.0）
+#!homepage=https://github.com/Naptila/netease-android
+#!openUrl=https://mgbsdk.matrix.netease.com/netease-panel
+
+[Argument]
+game = select,panel,ma75,g66,h55,g37,u5,ma78,tag=游戏,desc=panel=跟随网页面板；ma75=光·遇 g66=明日之后 h55=第五人格 g37=阴阳师 u5=蛋仔派对 ma78=实况足球
+mode = select,panel,ios,official,4399com,bilibili_sdk,huawei,honor_sdk,nearme_vivo,oppo,myapp,myapp_qq,uc_platform,kuaishou_new,m233,tag=登录模式,desc=panel=跟随网页面板；ios=官服iOS official=官服安卓，其余为渠道服（需先在面板添加账号）
+qrRemember = select,panel,on,off,tag=记住扫码账号,desc=panel=跟随网页面板
+
+[Script]
+http-request ^https:\/\/mgbsdk\.matrix\.netease\.com\/netease-panel\/api\/uc\/ script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-panel-sms, enable=true, argument=[{game},{mode},{qrRemember}]
+http-request ^https:\/\/mgbsdk\.matrix\.netease\.com\/netease-panel(?:\/(?!api\/uc\/)[^?]*|(?=\?|$)) script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, timeout=20, tag=netease-panel, enable=true, argument=[{game},{mode},{qrRemember}]
+http-request ^https:\/\/(?:mgbsdk\.matrix\.netease\.com|mgb-[a-z0-9_]+\.unisdk\.netease\.com)\/[a-z0-9_]+\/sdk\/uni_sauth script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-sauth-req, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/(?:mgbsdk\.matrix\.netease\.com|mgb-[a-z0-9_]+\.unisdk\.netease\.com)\/[a-z0-9_]+\/sdk\/uni_sauth script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-sauth-resp, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/service\.mkey\.163\.com\/mpay\/games\/[^\/]+\/(?:login_methods|config) script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-mpay-cfg, enable=true, argument=[{game},{mode},{qrRemember}]
+http-request ^https:\/\/service\.mkey\.163\.com\/mpay\/api\/qrcode\/create_login script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, timeout=20, tag=netease-mpay-qr-create-req, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/service\.mkey\.163\.com\/mpay\/api\/qrcode\/(?:create_login|query) script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-mpay-qr-resp, enable=true, argument=[{game},{mode},{qrRemember}]
+http-request ^https:\/\/service\.mkey\.163\.com\/mpay\/api\/users\/login\/qrcode\/exchange_token script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-mpay-exchange-req, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/service\.mkey\.163\.com\/mpay\/api\/users\/login\/qrcode\/exchange_token script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-mpay-exchange-resp, enable=true, argument=[{game},{mode},{qrRemember}]
+http-request ^https:\/\/service\.mkey\.163\.com\/mpay\/api\/users\/(?!login\/qrcode\/exchange_token(?:[?]|$)) script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-mpay-users, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/m\.4399api\.com\/openapi\/oauth-callback\.html script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-4399-cb, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/joint\.vivo\.com\.cn\/game-subaccount-login script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-vivo-cb, enable=true, argument=[{game},{mode},{qrRemember}]
+http-request ^https:\/\/muc\.heytap\.com\/__oppo_bridge\/ script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-oppo-bridge, enable=true, argument=[{game},{mode},{qrRemember}]
+http-request ^https:\/\/(?:muc|safe|id|titan)\.heytap\.com\/(?!__oppo_bridge\/)(?!.*\.(?:js|css|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|eot|map|mp4|webm)(?:\?|$)) script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, timeout=20, tag=netease-oppo-web-req, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/(?:muc|safe|id|titan)\.heytap\.com\/(?!__oppo_bridge\/)(?!.*\.(?:js|css|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|eot|map|mp4|webm)(?:\?|$)) script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-oppo-web-resp, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/open\.kuaishou\.com\/oauth2\/web\/api\/grant script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-kuaishou-grant, enable=true, argument=[{game},{mode},{qrRemember}]
+http-response ^https:\/\/open\.kuaishou\.com\/oauth2\/(?:authorize|web\/api\/redirect) script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, timeout=20, tag=netease-kuaishou-redir, enable=true, argument=[{game},{mode},{qrRemember}]
+
+generic script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, tag=渠道服登录入口, enable=true, argument=[{game},{mode},{qrRemember}]
+
+[MITM]
+hostname = mgbsdk.matrix.netease.com, mgb-g37.unisdk.netease.com, service.mkey.163.com, m.4399api.com, joint.vivo.com.cn, muc.heytap.com, safe.heytap.com, id.heytap.com, titan.heytap.com, open.kuaishou.com
