@@ -4,9 +4,9 @@
 #!openUrl=https://mgbsdk.matrix.netease.com/netease-panel
 
 [Argument]
-game = select,panel,ma75,g66,h55,g37,u5,ma78,tag=游戏,desc=panel=跟随网页面板；ma75=光·遇 g66=明日之后 h55=第五人格 g37=阴阳师 u5=蛋仔派对 ma78=实况足球
-mode = select,panel,ios,official,4399com,bilibili_sdk,huawei,honor_sdk,nearme_vivo,oppo,myapp,myapp_qq,uc_platform,kuaishou_new,m233,tag=登录模式,desc=panel=跟随网页面板；ios=官服iOS official=官服安卓，其余为渠道服（需先在面板添加账号）
-qrRemember = select,panel,on,off,tag=记住扫码账号,desc=panel=跟随网页面板
+game = select,跟随面板,光·遇,明日之后,第五人格,阴阳师,蛋仔派对,实况足球,tag=游戏,desc=选游戏后模式与登录入口都按这个游戏
+mode = select,跟随面板,官服iOS,官服安卓,4399,B站,华为,荣耀,VIVO,OPPO,应用宝微信,应用宝QQ,九游,快手,233乐园,tag=登录模式,desc=渠道服需先在登录面板添加账号
+qrRemember = select,跟随面板,开启,关闭,tag=记住扫码账号,desc=开启后扫码账号持久化，重启游戏免扫码
 
 [Script]
 http-request ^https:\/\/mgbsdk\.matrix\.netease\.com\/netease-panel\/api\/uc\/ script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/netease-ios-all-channels.js, requires-body=true, timeout=20, tag=netease-panel-sms, enable=true, argument=[{game},{mode},{qrRemember}]

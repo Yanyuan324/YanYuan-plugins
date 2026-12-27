@@ -1128,18 +1128,22 @@
         try {
             const arg = typeof $argument === "object" && $argument !== null ? $argument : null;
             if (!arg) return state;
+            const GAME_LABELS = { "光·遇": "ma75", "明日之后": "g66", "第五人格": "h55", "阴阳师": "g37", "蛋仔派对": "u5", "实况足球": "ma78" };
+            const MODE_LABELS = { "官服iOS": "ios", "官服安卓": "official", "4399": "4399com", "B站": "bilibili_sdk", "华为": "huawei", "荣耀": "honor_sdk", "VIVO": "nearme_vivo", "OPPO": "oppo", "应用宝微信": "myapp", "应用宝QQ": "myapp_qq", "九游": "uc_platform", "快手": "kuaishou_new", "233乐园": "m233" };
+            const argGame = GAME_LABELS[arg.game] || arg.game;
+            const argMode = MODE_LABELS[arg.mode] || arg.mode;
             let gid = resolveGameId(state.panelGame);
-            if (typeof arg.game === "string" && arg.game !== "panel" && getGame(arg.game)) {
-                gid = arg.game;
+            if (typeof argGame === "string" && argGame !== "跟随面板" && argGame !== "panel" && getGame(argGame)) {
+                gid = argGame;
                 state.panelGame = gid;
                 state.redirectGame = gid;
             }
-            if (typeof arg.mode === "string" && arg.mode !== "panel") {
-                const valid = getModesForGame(gid).some((m) => m.id === arg.mode);
-                if (valid) getGameState(state, gid).activeMode = arg.mode;
+            if (typeof argMode === "string" && argMode !== "跟随面板" && argMode !== "panel") {
+                const valid = getModesForGame(gid).some((m) => m.id === argMode);
+                if (valid) getGameState(state, gid).activeMode = argMode;
             }
-            if (arg.qrRemember === "on") state.qrRemember = true;
-            else if (arg.qrRemember === "off") state.qrRemember = false;
+            if (arg.qrRemember === "开启" || arg.qrRemember === "on") state.qrRemember = true;
+            else if (arg.qrRemember === "关闭" || arg.qrRemember === "off") state.qrRemember = false;
         } catch (_) {}
         return state;
     }
@@ -6847,7 +6851,9 @@ refresh();
             // Generic script entry: open the channel-login panel for the
             // game chosen in plugin settings (notification tap -> Safari).
             const arg = typeof $argument === "object" && $argument !== null ? $argument : {};
-            const gid = typeof arg.game === "string" && getGame(arg.game) ? arg.game : loadState().panelGame;
+            const GAME_LABELS = { "光·遇": "ma75", "明日之后": "g66", "第五人格": "h55", "阴阳师": "g37", "蛋仔派对": "u5", "实况足球": "ma78" };
+            const argGame = GAME_LABELS[arg.game] || arg.game;
+            const gid = typeof argGame === "string" && getGame(argGame) ? argGame : loadState().panelGame;
             const url = PANEL_BASE + "?game=" + encodeURIComponent(gid);
             $notification.post("网易渠道服登录", getGame(gid).name, "点此打开登录面板，添加或切换渠道账号", { openUrl: url });
             return doneOnce({});
