@@ -1,36 +1,35 @@
-// Interface reference: https://github.com/JY-Mar/PxyScr/blob/main/scripts/McDonald/remove_tabs.js
+// Reference: https://github.com/JY-Mar/PxyScr/blob/main/scripts/McDonald/remove_tabs.js
 (function () {
-  function filter(req, res, lottery) {
-    if (!/^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/tabBar(?:\?[^#\s]*)?$/.test(req.url) ||
-        Number(res.status) !== 200 || typeof res.body !== "string" || res.body.length > 524288) return {};
-    const obj = JSON.parse(res.body);
-    const tabs = obj && obj.data && obj.data.tabBars;
-    if (!Array.isArray(tabs) || tabs.length < 3 || obj.success === false ||
-        (obj.code != null && !/^(?:0+|200)$/.test(String(obj.code)))) return {};
-    const names = new Set();
-    for (const t of tabs) {
-      if (!t || typeof t.name !== "string" || !t.name.trim() || names.has(t.name) ||
-          (t.nameEn != null && typeof t.nameEn !== "string")) return {};
-      names.add(t.name);
-    }
-    if (!names.has("首页") || !names.has("我的")) return {};
+  const stats = {tabBars: false, gold: 0, mall: 0, lottery: 0, removed: 0, reason: "error"};
+  let out = {};
+  function run() {
+    if (!/^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/tabBar(?:\?[^#\s]*)?$/.test($request.url)) return "url";
+    if (typeof $response.body !== "string" || !$response.body) return "no_body";
+    let json;
+    try { json = JSON.parse($response.body); } catch (_) { return "invalid_json"; }
+    const tabs = json && json.data && json.data.tabBars;
+    if (!Array.isArray(tabs)) return "no_tabBars";
+    stats.tabBars = true;
+    if (json.success === false) return "failed_response";
+    if (tabs.some(t => !t || typeof t !== "object" || Array.isArray(t))) return "invalid_item";
+    const lottery = typeof $argument === "object" && $argument && $argument.lottery === true;
     const keep = tabs.filter(t => {
-      if (t.name === "麦金卡") return !!t.nameEn && t.nameEn !== "My Gold";
-      if (t.name === "麦麦商城") return !!t.nameEn && t.nameEn !== "M-Mall";
-      return !(lottery && t.name === "积分抽奖" && !/order|cart|pay|delivery|pickup|coffee|menu|checkout/i.test(t.nameEn || ""));
+      const g = t.name === "麦金卡" || t.nameEn === "My Gold";
+      const m = t.name === "麦麦商城" || t.nameEn === "M-Mall";
+      const l = t.name === "积分抽奖";
+      if (g) stats.gold++;
+      if (m) stats.mall++;
+      if (l) stats.lottery++;
+      return !(g || m || (lottery && l));
     });
-    if (keep.length === tabs.length || keep.length < 2) return {};
-    // Skip lossy number conversions and duplicate keys.
-    const compact = res.body.replace(/"(?:[^"\\]|\\.)*"|\s+/g,
-      s => s[0] === '"' ? JSON.stringify(JSON.parse(s)) : "");
-    if (JSON.stringify(obj) !== compact) return {};
-    obj.data.tabBars = keep;
-    return {body: JSON.stringify(obj)};
+    if (keep.length === tabs.length) return stats.lottery ? "lottery_off" : "no_match";
+    if (keep.length < 2) return "min_two";
+    json.data.tabBars = keep;
+    out = {body: JSON.stringify(json)};
+    stats.removed = tabs.length - keep.length;
+    return "rewritten";
   }
-  let result = {};
-  try {
-    const experimental = typeof $argument === "object" && $argument && $argument.lottery === true;
-    result = filter($request, $response, experimental);
-  } catch (_) {}
-  $done(result);
+  try { stats.reason = run(); } catch (_) { out = {}; }
+  try { console.log("[YYMCD_TABS_V2] " + JSON.stringify(stats)); } catch (_) {}
+  $done(out);
 }());
