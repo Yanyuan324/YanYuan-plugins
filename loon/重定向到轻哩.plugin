@@ -1,20 +1,17 @@
 #!name=重定向到轻哩
-#!desc=浏览器打开哔哩哔哩视频、番剧、UP 主页、直播间、首页链接时，自动跳转到轻哩；QQ/微信保留网页并提供轻哩打开按钮，QQ 可选实验性自动尝试打开轻哩，失败仍可点击入口。需开启 MitM。
+#!desc=浏览器打开哔哩哔哩视频、番剧、UP 主页、直播间、首页链接时，自动跳转到轻哩；QQ 内保留网页并提供轻哩打开按钮，微信可能限制唤起。需开启 MitM。
 #!author=衍远
 #!homepage=https://github.com/Yanyuan324/YanYuan-plugins
 #!icon=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/icon.png
 #!tag=哔哩哔哩,轻哩,跳转
 #!loon_version=3.5.1(983)
-#!date=2026-12-28 11:24
-
-[Argument]
-webviewAuto = switch,false,tag=QQ 自动跳转（实验）,desc=默认关闭；仅 QQ 每页尝试一次，微信保留手动入口
+#!date=2026-12-28 11:29
 
 [Script]
 # 普通浏览器保留 302；QQ/微信请求原样放行。
-request if ${url} ~= /^https?:\/\/(?:www\.|m\.|space\.|live\.)?bilibili\.com\/(?:video\/BV[0-9A-Za-z]+\/?|bangumi\/play\/(?:ep|ss)\d+\/?|\d+\/?|)(?:\?[^#]*)?$/ then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/8a4b94bf2404130e677d0391b7486884f36b5cc6/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js") with tag="重定向到轻哩"
+request if ${url} ~= /^https?:\/\/(?:www\.|m\.|space\.|live\.)?bilibili\.com\/(?:video\/BV[0-9A-Za-z]+\/?|bangumi\/play\/(?:ep|ss)\d+\/?|\d+\/?|)(?:\?[^#]*)?$/ then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/faf1e6586318b8e2f9ee2a7af3469e037c4f70b5/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js") with tag="重定向到轻哩"
 # 仅成功的 QQ/微信 HTML 内容页注入独立入口；不修改原播放器、跳转按钮或安全策略。
-response if ${url} ~= /^https?:\/\/(?:www\.|m\.|space\.|live\.)?bilibili\.com\/(?:video\/BV[0-9A-Za-z]+\/?|bangumi\/play\/(?:ep|ss)\d+\/?|\d+\/?)(?:\?[^#]*)?$/ && ${request.header['User-Agent']} ~= /MicroMessenger|(?:^|[\s;(])QQ\//i && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^text\/html(?:\s*;|\s*$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/8a4b94bf2404130e677d0391b7486884f36b5cc6/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js", {${webviewAuto}}) with tag="轻哩网页入口 V5", requires_body=true
+response if ${url} ~= /^https?:\/\/(?:www\.|m\.|space\.|live\.)?bilibili\.com\/(?:video\/BV[0-9A-Za-z]+\/?|bangumi\/play\/(?:ep|ss)\d+\/?|\d+\/?)(?:\?[^#]*)?$/ && ${request.header['User-Agent']} ~= /MicroMessenger|(?:^|[\s;(])QQ\//i && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^text\/html(?:\s*;|\s*$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/faf1e6586318b8e2f9ee2a7af3469e037c4f70b5/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js") with tag="轻哩网页入口 V6", requires_body=true
 
 [Mitm]
 hostname = %APPEND% bilibili.com, www.bilibili.com, m.bilibili.com, space.bilibili.com, live.bilibili.com
