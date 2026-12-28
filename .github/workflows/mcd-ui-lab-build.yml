@@ -1,0 +1,36 @@
+name: Build McDonalds UI Lab
+on:
+  push:
+    paths:
+      - 'ios-tweaks/mcd-ui-lab/**'
+      - '.github/workflows/mcd-ui-lab-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mcd-ui-lab-build
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.actor == github.repository_owner && github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test selection policy
+        working-directory: ios-tweaks/mcd-ui-lab
+        run: clang -std=c11 -Wall -Wextra -Werror test_policy.c -o /tmp/test-policy && /tmp/test-policy
+      - name: Compile and verify arm64 iOS dylib
+        working-directory: ios-tweaks/mcd-ui-lab
+        run: bash build-ios.sh com.mcdonalds.gma.cn 7.0.480 202612152023
+      - name: Upload compiled test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MCDUILab-7.0.480-arm64
+          path: |
+            ios-tweaks/mcd-ui-lab/dist/MCDUILab.dylib
+            ios-tweaks/mcd-ui-lab/dist/SHA256.txt
+          if-no-files-found: error
+          retention-days: 7
