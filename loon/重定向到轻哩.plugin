@@ -1,16 +1,20 @@
 #!name=重定向到轻哩
-#!desc=浏览器打开哔哩哔哩视频、番剧、UP 主页、直播间、首页链接时，自动跳转到轻哩；QQ/微信内保留网页并提供轻哩打开入口。需开启 MitM。
+#!desc=浏览器打开哔哩哔哩视频、番剧、UP 主页、直播间、首页链接时，自动跳转到轻哩；QQ/微信保留网页，可通过系统通知点击打开轻哩。需开启 MitM。
 #!author=衍远
 #!homepage=https://github.com/Yanyuan324/YanYuan-plugins
 #!icon=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/icon.png
 #!tag=哔哩哔哩,轻哩,跳转
-#!date=2026-12-28 10:43
+#!loon_version=3.5.1(983)
+#!date=2026-12-28 10:59
+
+[Argument]
+webviewNotify = switch,true,tag=微信/QQ 轻哩打开通知,desc=允许点击通知打开轻哩；关闭后仅正常网页播放
 
 [Script]
-# 保留旧版语法，普通浏览器仍走原来的 302；仅精确页面路径，排除 API/媒体/静态资源。
-http-request ^https?://(?:www\.|m\.|space\.|live\.)?bilibili\.com/(?:video/BV[0-9A-Za-z]+/?|bangumi/play/(?:ep|ss)\d+/?|\d+/?|)(?:\?[^#]*)?$ script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/af0d1eca73a1900378c5fed10e00a5d7da31c43a/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js, tag=重定向到轻哩
-# QQ/微信放行原请求；在真正成功的 HTML 响应里加入用户主动点击的入口。
-http-response ^https?://(?:www\.|m\.|space\.|live\.)?bilibili\.com/(?:video/BV[0-9A-Za-z]+/?|bangumi/play/(?:ep|ss)\d+/?|\d+/?|)(?:\?[^#]*)?$ script-path=https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/af0d1eca73a1900378c5fed10e00a5d7da31c43a/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js, requires-body=true, tag=轻哩兼容入口
+# 普通浏览器保留 302；QQ/微信请求原样放行。
+request if ${url} ~= /^https?:\/\/(?:www\.|m\.|space\.|live\.)?bilibili\.com\/(?:video\/BV[0-9A-Za-z]+\/?|bangumi\/play\/(?:ep|ss)\d+\/?|\d+\/?|)(?:\?[^#]*)?$/ then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/0d4a7de7fded46cc6b4f5f8797fb9effa508c3e1/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js") with tag="重定向到轻哩"
+# 仅成功的真实 HTML 内容页，响应头阶段发通知，不读取/修改网页 Body。
+response if ${webviewNotify} == true && ${url} ~= /^https?:\/\/(?:www\.|m\.|space\.|live\.)?bilibili\.com\/(?:video\/BV[0-9A-Za-z]+\/?|bangumi\/play\/(?:ep|ss)\d+\/?|\d+\/?)(?:\?[^#]*)?$/ && ${request.header['User-Agent']} ~= /MicroMessenger|(?:^|[\s;(])QQ\//i && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^text\/html(?:\s*;|\s*$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/0d4a7de7fded46cc6b4f5f8797fb9effa508c3e1/loon/%E9%87%8D%E5%AE%9A%E5%90%91%E5%88%B0%E8%BD%BB%E5%93%A9.js") with tag="轻哩打开通知", requires_body=false
 
 [Mitm]
 hostname = %APPEND% bilibili.com, www.bilibili.com, m.bilibili.com, space.bilibili.com, live.bilibili.com
