@@ -1,8 +1,8 @@
 #!name=网易游戏 iOS 安卓官服与多渠道登录
-#!desc=渠道服需使用下方主页链接进入浏览器登录后才能启用
+#!desc=本插件基于原作者@Naptila 二改，主要是将部分网页控制台功能迁移至插件设置页，但渠道服仍需点击下方主页链接进入浏览器登录后才能正常使用
 #!author=Naptila[https://github.com/Naptila/netease-android]
 #!homepage=https://mgbsdk.matrix.netease.com/netease-panel
-#!date=2026-12-28 09:43
+#!date=2026-12-28 09:47
 # v1.0.1；上游 Naptila/netease-android，GPL-3.0
 
 [Argument]
