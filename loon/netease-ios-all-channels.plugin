@@ -1,7 +1,8 @@
 #!name=网易游戏 iOS 安卓官服与多渠道登录
 #!desc=渠道服需使用下方主页链接进入浏览器登录后才能启用
+#!author=衍远[https://github.com/Yanyuan324/YanYuan-plugins]
 #!homepage=https://mgbsdk.matrix.netease.com/netease-panel
-#!date=2026-12-28 09:40
+#!date=2026-12-28 09:41
 # v1.0.1；衍远改版，上游 Naptila/netease-android，GPL-3.0
 
 [Argument]
