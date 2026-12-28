@@ -1,0 +1,28 @@
+#!name=麦当劳中国去广告
+#!desc=净化开屏广告与首页弹窗，隐藏小程序营销活动（可关闭，可能隐藏优惠入口）。
+#!author=Dot
+#!tag=去广告
+#!loon_version=3.5.1(978)
+#!date=2026-12-28 10:10
+
+# 原创原生 Rewrite 实现，最低需要 Loon 3.5.1 (978)。
+# 接口线索：xingjiu29/McDonalds（开屏结构及 host 变体）、intsingZ/Loon（开屏）、
+# blackmatrix7/ios_rule_script 与 ddgksf2013 StartUpAds（开屏及 richpop），
+# lodepuly 微信小程序去广告（hotActivity）。
+# 未复制社区脚本；无远程脚本、无其它依赖。
+
+[Argument]
+splash = switch,true,tag=去除开屏广告
+popup = switch,true,tag=去除首页弹窗
+hotActivity = switch,true,tag=隐藏营销活动（可能丢失优惠入口）
+
+[Rewrite]
+# 只在 HTTP 200 且 data.list 是数组时清空广告列表，其余字段和其它 JSON 形态保持原状。
+response if ${splash} == true && ${url} ~= /^https?:\/\/api(?:2|3)?\.mcd\.cn\/bff\/portal\/home\/splash(?:\?[^#]*)?$/ && ${response.status} == 200 then response.json.jq(`if type == "object" then if (.data | type) == "object" then if (.data.list | type) == "array" then .data.list = [] else . end else . end else . end`)
+# 首页弹窗：真机观察到 richpop 后另有路径段，仅匹配该接口及其斜杠子路径。
+request if ${popup} == true && ${url} ~= /^https?:\/\/api(?:2|3)?\.mcd\.cn\/bff\/portal\/richpop(?:\/[^\/?#\s]+)*(?:\?[^#]*)?$/ then reject_dict(200)
+# 默认隐藏营销活动，如需领取活动优惠可关闭此开关。
+request if ${hotActivity} == true && ${url} ~= /^https?:\/\/api(?:2|3)?\.mcd\.cn\/bff\/portal\/home\/hotActivity(?:\?[^#]*)?$/ then reject_dict(200)
+
+[MitM]
+hostname = api.mcd.cn, api2.mcd.cn, api3.mcd.cn
