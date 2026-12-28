@@ -12,7 +12,7 @@ mkdir -p dist
 xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
   -fobjc-arc -fblocks -O2 -Wall -Wextra -dynamiclib \
   "-DMCD_TARGET_BUNDLE_ID=\"$bundle\"" "-DMCD_TARGET_VERSION=\"$version\"" "-DMCD_TARGET_BUILD=\"$build\"" \
-  -framework UIKit -framework Foundation \
+  -framework UIKit -framework Foundation -framework CoreGraphics \
   -Wl,-install_name,@rpath/MCDUILab.dylib \
   MCDUILab.m -o dist/MCDUILab.dylib
 # Ad-hoc signature only; the user's signing tool must sign it again with the app.
