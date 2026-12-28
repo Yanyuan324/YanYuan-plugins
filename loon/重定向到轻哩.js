@@ -1,6 +1,6 @@
 // Ordinary browsers retain the original LiLite scheme redirect.
-// QQ and WeChat WebViews keep the actual Bilibili document. A plain,
-// user-activated anchor is the only addition; never navigate automatically.
+// QQ and WeChat WebViews keep the actual Bilibili document. An optional
+// local clickable notification is the only addition; never navigate automatically.
 (function () {
   const PASS = () => $done({});
   const header = (headers, name) => {
@@ -51,34 +51,40 @@
     return /micromessenger|(?:^|[\s;(])qq\//i.test(ua);
   }
 
-  function injectLink(response, target) {
-    if (!response || response.status !== 200 || typeof response.body !== "string") return "";
-    const type = header(response.headers, "Content-Type");
-    if (!/^text\/html\s*(?:;|$)/i.test(type)) return "";
-    const charset = type.match(/;\s*charset\s*=\s*["']?([^;"'\s]+)/i);
-    if (charset && !/^utf-?8$/i.test(charset[1])) return "";
-    if (/attachment/i.test(header(response.headers, "Content-Disposition"))) return "";
-    // Do not alter or strip security policy. If explicit policy prohibits the
-    // navigation, just deliver the original page.
-    const csp = header(response.headers, "Content-Security-Policy");
-    if (/(?:^|;)\s*(?:sandbox|navigate-to)\b/i.test(csp)) return "";
-    const body = response.body;
-    if (!body || body.length > 2 * 1024 * 1024 || /data-lilite-compat\s*=|id\s*=\s*["']lilite-compat-entry["']/i.test(body)) return "";
-    if (/<meta\b[^>]*http-equiv\s*=\s*["']?Content-Security-Policy/i.test(body)) return "";
-    if (!/^\s*(?:<!doctype\s+html[^>]*>\s*)?<html\b/i.test(body)) return "";
-    // Insert only when one explicit body exists and the closing tag is present.
-    // Ambiguous or non-document HTML fails open.
-    const starts = Array.from(body.matchAll(/<body\b[^<>]*>/gi));
-    const closes = Array.from(body.matchAll(/<\/body\s*>/gi));
-    if (starts.length !== 1 || closes.length !== 1 || starts[0].index >= closes[0].index) return "";
-    const beforeBody = body.slice(0, starts[0].index);
-    if (!/<\/head\s*>\s*$/i.test(beforeBody)) return "";
-    // Only a constant, locally generated scheme path (alphanumeric IDs).
-    // Plain anchor, no script, iframe, navigation timer, CSS or network calls.
-    const markup = '<div id="lilite-compat-entry" data-lilite-compat="1" role="note"><p><a href="' +
-      target + '" rel="noreferrer" referrerpolicy="no-referrer">在轻哩打开</a>（如无法唤起，可继续使用网页播放）</p></div>';
-    const at = starts[0].index + starts[0][0].length;
-    return body.slice(0, at) + markup + body.slice(at);
+  function notifyOnce(response, target) {
+    // Response-header phase only. No HTML body read, no network calls, and
+    // never copy request queries, cookies, account state or other headers.
+    if (!response || response.status !== 200 || target === "lilite://home") return;
+    if (!/^text\/html\s*(?:;|$)/i.test(header(response.headers, "Content-Type"))) return;
+    if (/attachment/i.test(header(response.headers, "Content-Disposition"))) return;
+    if (typeof $persistentStore === "undefined" || typeof $notification === "undefined") return;
+    if (typeof $persistentStore.read !== "function" || typeof $persistentStore.write !== "function" ||
+        typeof $notification.post !== "function") return;
+    const key = "com.yanyuan.lilite.notify.v1";
+    const now = Date.now();
+    const ttl = 25000;
+    let recent = [];
+    const stored = $persistentStore.read(key);
+    if (stored) {
+      if (typeof stored !== "string" || stored.length > 2048) return;
+      try {
+        const decoded = JSON.parse(stored);
+        if (!Array.isArray(decoded)) return;
+        recent = decoded.slice(-8).filter(entry =>
+          Array.isArray(entry) && entry.length === 2 &&
+          typeof entry[0] === "string" &&
+          /^lilite:\/\/(?:video\/BV[0-9A-Za-z]{1,64}|bangumi\/(?:ep|ss)\d{1,20}|(?:space|live)\/\d{1,20})$/.test(entry[0]) &&
+          typeof entry[1] === "number" && Number.isFinite(entry[1]) &&
+          entry[1] <= now && now - entry[1] < ttl);
+      } catch (_) { return; }
+    }
+    if (recent.some(entry => entry[0] === target)) return;
+    // Persist before posting, so repeated responses or a notification error
+    // do not spam. If storage cannot be written, deliver page untouched
+    // without a notification.
+    recent.push([target, now]);
+    if ($persistentStore.write(JSON.stringify(recent.slice(-8)), key) !== true) return;
+    $notification.post("重定向到轻哩", "B站链接已就绪", "点击在轻哩打开；当前网页可继续播放。", { openUrl: target });
   }
 
   try {
@@ -92,10 +98,8 @@
       return $done({ response: { status: 302, headers: { Location: target } } });
     }
     if (!webview) return PASS();
-    const modified = injectLink($response, target);
-    if (!modified) return PASS();
-    // Body only: Loon keeps original headers/status, handles transport lengths.
-    return $done({ body: modified });
+    notifyOnce($response, target);
+    return PASS();
   } catch (_) {
     return PASS();
   }
