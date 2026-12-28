@@ -1,9 +1,9 @@
 #!name=麦当劳中国去广告
-#!desc=净化开屏广告与首页弹窗，隐藏小程序营销活动（可关闭，可能隐藏优惠入口）。开屏方案参考杏九。
+#!desc=净化开屏广告、首页弹窗及热门活动；可选精简底栏与积分抽奖，首页结构诊断默认关闭。
 #!author=Dot
 #!tag=去广告
 #!loon_version=3.5.1(983)
-#!date=2026-12-28 10:43
+#!date=2026-12-29 06:11
 
 # 开屏使用 Response Script；其余营销规则保留原生 Rewrite，最低需要 Loon 3.5.1 (983)。
 # 接口线索：xingjiu29/McDonalds（开屏结构及 host 变体）、intsingZ/Loon（开屏）、
@@ -11,14 +11,24 @@
 # lodepuly 微信小程序去广告（hotActivity）。
 # 开屏 URL 与 data.list 净化方法参考杏九（https://github.com/xingjiu29/McDonalds）；响应脚本为独立实现。
 
+# 底栏接口与数据结构参考 JY-Mar/PxyRes 与 JY-Mar/PxyScr（https://github.com/JY-Mar/PxyScr）。
 [Argument]
 splash = switch,true,tag=去除开屏广告
 popup = switch,true,tag=去除首页弹窗
 hotActivity = switch,true,tag=隐藏营销活动（可能丢失优惠入口）
 
+tabs = switch,true,tag=精简底栏（麦金卡和麦麦商城）
+lottery = switch,false,tag=同时隐藏积分抽奖（实验，需开启精简底栏）
+homeInspect = switch,false,tag=首页只读诊断（仅本地结构摘要）
+
 [Script]
 # 保留杏九原插件的 URL 前缀匹配（旧语法默认忽略大小写），并使用插件参数控制启停。
 response if ${url} ~= /^https?:\/\/api\d*\.mcd\.cn\/bff\/portal\/home\/splash/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/e38db8ea8099f89c22da707f942598fd8065c44c/loon/scripts/mcdonalds-splash.js") with enable=${splash}, requires_body=true, binary_body_mode=false, timeout=10, tag="麦当劳开屏"
+
+# 精确匹配底栏下发接口；独立开关，非预期响应原样放行。
+response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/tabBar(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/398c74d85e782859843dfdcd911d7e0b5493ffab/loon/scripts/mcdonalds-tabs.js", {${lottery}}) with enable=${tabs}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳底栏"
+# 默认关闭；只记录白名单结构摘要，绝不修改首页响应。
+response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/(?:index|app\/exclusive)(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/b7ae1c3a7e7bf265b50000b80276355547f1c9a6/loon/scripts/mcdonalds-home-inspect.js", {${homeInspect}}) with enable=${homeInspect}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳首页只读诊断"
 
 [Rewrite]
 # 首页弹窗：真机观察到 richpop 后另有路径段，仅匹配该接口及其斜杠子路径。
