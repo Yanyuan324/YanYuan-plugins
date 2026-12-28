@@ -3,7 +3,7 @@
 #!author=Dot
 #!tag=去广告
 #!loon_version=3.5.1(983)
-#!date=2026-12-29 06:21
+#!date=2026-12-29 06:25
 
 # 开屏使用 Response Script；其余营销规则保留原生 Rewrite，最低需要 Loon 3.5.1 (983)。
 # 接口线索：xingjiu29/McDonalds（开屏结构及 host 变体）、intsingZ/Loon（开屏）、
@@ -28,7 +28,7 @@ response if ${url} ~= /^https?:\/\/api\d*\.mcd\.cn\/bff\/portal\/home\/splash/i 
 # 精确匹配底栏下发接口；独立开关，非预期响应原样放行。
 response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/tabBar(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/48762bff8a6a506377feb4a18a0f6153de8a0e0e/loon/scripts/mcdonalds-tabs.js", {${lottery}}) with enable=${tabs}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳底栏"
 # 默认关闭；只记录白名单结构摘要，绝不修改首页响应。
-response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/(?:index|app\/exclusive)(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/b7ae1c3a7e7bf265b50000b80276355547f1c9a6/loon/scripts/mcdonalds-home-inspect.js", {${homeInspect}}) with enable=${homeInspect}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳首页只读诊断"
+response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/(?:index|app\/exclusive)(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/440cc10c1228e1050ff23eab2bee3ecb2512d192/loon/scripts/mcdonalds-home-inspect.js", {${homeInspect}}) with enable=${homeInspect}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳首页只读诊断"
 
 [Rewrite]
 # 首页弹窗：真机观察到 richpop 后另有路径段，仅匹配该接口及其斜杠子路径。
