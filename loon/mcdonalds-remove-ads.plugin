@@ -3,7 +3,7 @@
 #!author=Dot
 #!tag=去广告
 #!loon_version=3.5.1(983)
-#!date=2026-12-29 06:11
+#!date=2026-12-29 06:21
 
 # 开屏使用 Response Script；其余营销规则保留原生 Rewrite，最低需要 Loon 3.5.1 (983)。
 # 接口线索：xingjiu29/McDonalds（开屏结构及 host 变体）、intsingZ/Loon（开屏）、
@@ -26,7 +26,7 @@ homeInspect = switch,false,tag=首页只读诊断（仅本地结构摘要）
 response if ${url} ~= /^https?:\/\/api\d*\.mcd\.cn\/bff\/portal\/home\/splash/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/e38db8ea8099f89c22da707f942598fd8065c44c/loon/scripts/mcdonalds-splash.js") with enable=${splash}, requires_body=true, binary_body_mode=false, timeout=10, tag="麦当劳开屏"
 
 # 精确匹配底栏下发接口；独立开关，非预期响应原样放行。
-response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/tabBar(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/398c74d85e782859843dfdcd911d7e0b5493ffab/loon/scripts/mcdonalds-tabs.js", {${lottery}}) with enable=${tabs}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳底栏"
+response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/tabBar(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/48762bff8a6a506377feb4a18a0f6153de8a0e0e/loon/scripts/mcdonalds-tabs.js", {${lottery}}) with enable=${tabs}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳底栏"
 # 默认关闭；只记录白名单结构摘要，绝不修改首页响应。
 response if ${url} ~= /^https:\/\/api\.mcd\.cn\/bff\/portal\/home\/(?:index|app\/exclusive)(?:\?[^#\s]*)?$/ && ${response.status} == 200 && ${response.header['Content-Type']} ~= /^application\/json(?:\s*;|$)/i then script("https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/b7ae1c3a7e7bf265b50000b80276355547f1c9a6/loon/scripts/mcdonalds-home-inspect.js", {${homeInspect}}) with enable=${homeInspect}, requires_body=true, binary_body_mode=false, timeout=5, tag="麦当劳首页只读诊断"
 
