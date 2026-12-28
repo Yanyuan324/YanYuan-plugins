@@ -165,15 +165,15 @@
   }
 
   function policyOptions(policies) {
-    let style = true;
+    let style = true, frameAllowed = true;
     for (const raw of policies) {
       if (typeof raw !== "string" || !raw.trim()) continue;
       // An explicit sandbox/navigation restriction is not bypassed. Other
       // script/img/connect directives do not prohibit a plain anchor.
-      if (/(?:^|[;,])\s*(?:sandbox|navigate-to)\b/i.test(raw)) return { blocked: true, style: false };
+      if (/(?:^|[;,])\s*(?:sandbox|navigate-to)\b/i.test(raw)) return { blocked: true, style: false, frameAllowed: false };
       // Multiple HTTP policy values may be comma separated. Conservatively
       // avoid styling if ambiguous; retain the plain clickable link.
-      if (raw.includes(",")) { style = false; continue; }
+      if (raw.includes(",")) { style = false; frameAllowed = false; continue; }
       const directives = Object.create(null);
       for (const d of raw.split(";")) {
         const parts = d.trim().split(/\s+/);
@@ -181,21 +181,20 @@
       }
       const rule=directives["style-src-attr"] || directives["style-src"] || directives["default-src"];
       if (rule && (!rule.includes("'unsafe-inline'") || rule.some(v=>/^'(?:nonce-|sha(?:256|384|512)-)/i.test(v)))) style=false;
+      // A custom scheme is not covered by wildcard, HTTPS or 'self'. Only
+      // unrestricted frames or explicit lilite: permission allow auto attempt.
+      const frameRule=directives["frame-src"] || directives["child-src"] || directives["default-src"];
+      if (frameRule && (!frameRule.some(v=>v.toLowerCase()==="lilite:") || frameRule.includes("'none'"))) frameAllowed=false;
     }
-    return { blocked:false, style };
+    return { blocked:false, style, frameAllowed };
   }
 
-  function experimentalSafariLink(rawUrl, target) {
-    // The system scheme is an experimental user-activated handoff, not an
-    // Apple-documented guarantee. No query/fragment or arbitrary URL is copied.
-    if (typeof $argument === "undefined" || !$argument || $argument.webviewSafari !== true) return "";
-    if (!target || target === "lilite://home" || targetFor(rawUrl) !== target) return "";
-    const m=rawUrl.match(/^https?:\/\/((?:www\.|m\.|space\.|live\.)?bilibili\.com)(\/[A-Za-z0-9\/]+)(?:\?[^#]*)?$/i);
-    if (!m) return "";
-    return "x-safari-https://" + m[1].toLowerCase() + m[2];
+  function experimentalAutoEnabled(ua) {
+    return typeof $argument !== "undefined" && !!$argument && $argument.webviewAuto === true
+      && !/micromessenger/i.test(ua) && /(?:^|[\s;(])qq\//i.test(ua);
   }
 
-  function injectLink(response, target, safariLink) {
+  function injectLink(response, target, autoEnabled) {
     if (!response || response.status !== 200) return { reason:"STATUS" };
     if (typeof response.body !== "string") return { reason:"BODY_UNAVAILABLE" };
     const type = header(response.headers, "Content-Type");
@@ -212,16 +211,21 @@
     if (options.blocked) return { reason:"CSP_NAVIGATION" };
     const containerStyle=options.style ? ' style="position:fixed;top:12px;right:10px;z-index:2147483000;display:flex;flex-direction:column;gap:4px;align-items:flex-end;max-width:42vw"' : "";
     const linkStyle=options.style ? ' style="background:#00a1d6;color:#fff;text-decoration:none;border-radius:18px;padding:7px 10px;font:14px -apple-system,BlinkMacSystemFont,sans-serif;line-height:1.3;box-shadow:0 1px 5px #0003"' : "";
-    const safariMarkup=safariLink ? '<span> </span><a' + linkStyle + ' href="' + safariLink +
-      '" rel="noreferrer" referrerpolicy="no-referrer">用 Safari 打开（实验）</a>' : "";
+    // Exactly one hidden child-frame attempt per eligible document. This is
+    // opt-in and may be blocked by the WebView/OS. Never navigate the main page.
+    // The target is constructed solely from a validated document path.
+    const autoMarkup=autoEnabled && options.frameAllowed ?
+      '<iframe data-lilite-auto="1" src="' + target + '" hidden width="0" height="0" aria-hidden="true" tabindex="-1" referrerpolicy="no-referrer" title="轻哩自动打开"></iframe>' : "";
     const markup='<div data-lilite-compat="1"' + containerStyle + '><a id="lilite-compat-entry"' + linkStyle + ' href="' +
-      target + '" rel="noreferrer" referrerpolicy="no-referrer">在轻哩打开</a>' + safariMarkup + '</div>';
-    return { reason: options.style ? "INJECTED_FIXED" : "INJECTED_PLAIN", body:body.slice(0,location.at)+markup+body.slice(location.at) };
+      target + '" rel="noreferrer" referrerpolicy="no-referrer">在轻哩打开</a></div>' + autoMarkup;
+    const reason=(options.style ? "INJECTED_FIXED" : "INJECTED_PLAIN") +
+      (autoEnabled ? (options.frameAllowed ? "_AUTO" : "_AUTO_CSP") : "");
+    return { reason, body:body.slice(0,location.at)+markup+body.slice(location.at) };
   }
 
   function diagnostic(code) {
     // Fixed local codes only. Never log URI, UA, HTML, account info or headers.
-    try { console.log("[LiLite-v4] " + code); } catch (_) {}
+    try { console.log("[LiLite-v5] " + code); } catch (_) {}
   }
 
   try {
@@ -239,7 +243,7 @@
       return $done({response:{status:302,headers:{Location:target}}});
     }
     if (!webview || target==="lilite://home") { diagnostic("NOT_EMBEDDED_CONTENT"); return PASS(); }
-    const outcome=injectLink($response,target,experimentalSafariLink($request.url,target));
+    const outcome=injectLink($response,target,experimentalAutoEnabled(ua));
     diagnostic(outcome.reason);
     if (typeof outcome.body!=="string") return PASS();
     return $done({body:outcome.body});
