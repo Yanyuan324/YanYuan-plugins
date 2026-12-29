@@ -7,6 +7,14 @@ build="${3:-202612152023}"
 [[ "$bundle" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "Invalid target bundle ID" >&2; exit 1; }
 [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "Invalid target version" >&2; exit 1; }
 [[ "$build" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || { echo "Invalid target build" >&2; exit 1; }
+# The free macOS 15 runners default to Xcode 16.4. Select an installed
+# Xcode 26 SDK so the public UIGlassEffect API is actually in this binary.
+for xcode in /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app /Applications/Xcode_26.1.1.app /Applications/Xcode_26.0.1.app /Applications/Xcode_26.app; do
+  if [[ -d "$xcode/Contents/Developer" ]]; then export DEVELOPER_DIR="$xcode/Contents/Developer"; break; fi
+done
+sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+echo "iOS SDK: $sdk_version"
+[[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }
 xcrun --sdk iphoneos --show-sdk-path >/dev/null
 mkdir -p dist
 xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \

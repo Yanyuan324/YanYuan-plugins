@@ -43,7 +43,7 @@ static inline bool mcd_keep(MCDTabKind k) { return k==MCD_HOME||k==MCD_MINE; }
 // Validated native tab entry, specifically the original five-item layout.
 static inline bool mcd_native_entry_allowed(const MCDTabKind *k,size_t n,size_t selected,
     bool mapped,bool geometry,bool hit) {
-    return n==5 && (selected==0 || selected==4) && mapped && geometry && hit && mcd_row_order(k,n);
+    return (n==4||n==5) && (selected==0 || selected==n-1) && mapped && geometry && hit && mcd_row_order(k,n);
 }
 // Entry and request policy. A request is local to one foreground window.
 enum { MCD_SETTINGS_COUNT=7, MCD_MAX_POLLS=36 };

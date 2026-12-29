@@ -1,0 +1,102 @@
+static NSString * const MCDPreferenceKey=@"com.yanyuan.mcd-ui.preferences.v1";
+static BOOL MCDPreferencesLoaded=NO;
+static void MCDSavePreferences(void){
+    NSMutableArray *my=[NSMutableArray array];
+    [MCDMyEnabled enumerateIndexesUsingBlock:^(NSUInteger idx,__unused BOOL *stop){if(idx<=17)[my addObject:@(idx)];}];
+    [NSUserDefaults.standardUserDefaults setObject:@{
+      @"homeShortcuts":@(MCDShortcutsEnabled),@"homeMarketing":@(MCDMarketingEnabled),@"homeYellow":@(MCDYellowEnabled),
+      @"tabsHide":@(MCDTwoTabEnabled),@"tabsBalance":@(MCDTabBalanceEnabled),@"glass":@(MCDGlassEnabled),
+      @"badgeShowcase":@(MCDBadgeShowcaseEnabled),@"skin":@(MCDSkinEnabled),@"skinPending":@(MCDSkinCapturePending),@"my":my
+    } forKey:MCDPreferenceKey];
+}
+static BOOL MCDPreferenceFlag(NSDictionary *d,NSString *key){id v=d[key];return [v isKindOfClass:NSNumber.class]&&[v boolValue];}
+static void MCDLoadPreferences(void){
+    if(MCDPreferencesLoaded)return;MCDPreferencesLoaded=YES;
+    id raw=[NSUserDefaults.standardUserDefaults objectForKey:MCDPreferenceKey];NSDictionary *d=[raw isKindOfClass:NSDictionary.class]?raw:@{};
+    MCDShortcutsEnabled=MCDPreferenceFlag(d,@"homeShortcuts");MCDMarketingEnabled=MCDPreferenceFlag(d,@"homeMarketing");MCDYellowEnabled=MCDPreferenceFlag(d,@"homeYellow");
+    MCDTwoTabEnabled=MCDPreferenceFlag(d,@"tabsHide");MCDTabBalanceEnabled=MCDTwoTabEnabled&&MCDPreferenceFlag(d,@"tabsBalance");MCDGlassEnabled=MCDPreferenceFlag(d,@"glass");
+    MCDBadgeShowcaseEnabled=MCDPreferenceFlag(d,@"badgeShowcase");MCDSkinEnabled=MCDPreferenceFlag(d,@"skin");MCDSkinCapturePending=MCDPreferenceFlag(d,@"skinPending");
+    MCDMyEnabled=[NSMutableIndexSet indexSet];id list=d[@"my"];
+    if([list isKindOfClass:NSArray.class])for(id x in list)if([x isKindOfClass:NSNumber.class]&&[x integerValue]>=0&&[x unsignedIntegerValue]<=17)[MCDMyEnabled addIndex:[x unsignedIntegerValue]];
+}
+static void MCDSuspendAll(void){
+    MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();
+    for(UIView *v in MCDHiddenRecords.keyEnumerator.allObjects)MCDVisualRestore(v);
+}
+static void MCDResetAll(void){
+    MCDMarketingEnabled=NO;MCDYellowEnabled=NO;MCDShortcutsEnabled=NO;MCDTwoTabEnabled=NO;MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;
+    MCDGlassEnabled=NO;MCDBadgeShowcaseEnabled=NO;MCDSkinEnabled=NO;MCDSkinCapturePending=NO;
+    [MCDMyEnabled removeAllIndexes];MCDSuspendAll();MCDSavePreferences();MCDLastFinding=@"已还原";MCDTabFinding=@"未开启";
+}
+@interface MCDLab14Settings : UITableViewController
+@end
+@implementation MCDLab14Settings
+- (void)viewDidLoad {
+    [super viewDidLoad];self.title=@"麦当劳 UI 实验 14：界面精简";
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeSettings)];
+    self.tableView.rowHeight=52;
+}
+- (void)closeSettings{[self.navigationController dismissViewControllerAnimated:YES completion:nil];}
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView{return 4;}
+- (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section{
+    if(section==0)return 4;if(section==1)return 3;if(section==2)return 2+(NSInteger)MCDMyLabels().count;return 3;
+}
+- (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section{
+    return @[@"首页隐藏与皮肤",@"底栏实验",@"我的页独立隐藏",@"诊断与还原"][section];
+}
+- (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section{
+    if(section==0)return [NSString stringWithFormat:@"仅隐藏视图，暂保留原高度；首页订单功能不变。空白处可能仍可点击，请勿点。%@",MCDSkinFinding];
+    if(section==1)return [NSString stringWithFormat:@"隐藏中间三项和均分分开；均分失败回退隐藏。%@。%@",MCDTabFinding,MCDGlassFinding];
+    if(section==2)return [NSString stringWithFormat:@"建议保留钱包、订单、地址和设置。滚至底部核对12项后收起原生行。顶部优惠已定位。%@；%@",MCDMyLayoutFinding,MCDBadgeFinding];
+    return @"所有开关保存在本机。诊断暂时还原显示，不清空配置。保存默认皮肤需自己断网并打开默认首页，且识别四项底栏；不屏蔽网络。";
+}
+- (void)changed:(UISwitch *)control{
+    NSInteger tag=control.tag;BOOL on=control.on;
+    if(tag==1){MCDShortcutsEnabled=on;if(!on)MCDRestoreShortcuts();}
+    else if(tag==2){MCDMarketingEnabled=on;if(!on&&MCDMarketingApplied){MCDVisualRestore(MCDMarketingContent);MCDMarketingApplied=NO;}}
+    else if(tag==3){MCDYellowEnabled=on;if(!on&&MCDYellowApplied){MCDVisualRestore(MCDYellowContent);MCDYellowApplied=NO;}}
+    else if(tag==4){MCDTwoTabEnabled=on;if(!on){MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDRestoreTabs();MCDTabFinding=@"未开启";}[self.tableView reloadData];}
+    else if(tag==5){MCDTabBalanceEnabled=on;MCDTabBalanceFailed=NO;if(on)MCDTwoTabEnabled=YES;MCDRestoreTabs();[self.tableView reloadData];}
+    else if(tag==6){MCDBadgeShowcaseEnabled=on;if(!on)MCDRestoreBadgePreview();}
+    else if(tag==7){MCDGlassEnabled=on;if(!on)MCDRestoreGlass();}
+    else if(tag==8){MCDSkinEnabled=on;if(!on){MCDSkinCapturePending=NO;MCDRestoreSkin();}}
+    else if(tag>=100&&tag<=117){
+        if(!MCDMyEnabled)MCDMyEnabled=[NSMutableIndexSet indexSet];NSUInteger kind=(NSUInteger)(tag-100);
+        if(on)[MCDMyEnabled addIndex:kind];
+        else{[MCDMyEnabled removeIndex:kind];for(UIView *v in MCDMyHidden.keyEnumerator.allObjects)
+            if([[MCDMyHidden objectForKey:v] unsignedIntegerValue]==kind){MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];}}
+    }
+    MCDSavePreferences();
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path{
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD14"];
+    if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD14"];
+    cell.textLabel.textColor=UIColor.labelColor;cell.textLabel.font=[UIFont systemFontOfSize:16];cell.accessoryView=nil;
+    cell.selectionStyle=UITableViewCellSelectionStyleNone;cell.accessoryType=UITableViewCellAccessoryNone;
+    NSString *title=nil;BOOL on=NO;NSInteger tag=0;
+    if(path.section==0){
+        title=@[@"甜品站等五项快捷入口",@"整块营销／餐厅区域",@"底部黄色点餐条",@"使用已保存默认首页皮肤"][path.row];
+        tag=path.row==3?8:path.row+1;on=path.row==0?MCDShortcutsEnabled:path.row==1?MCDMarketingEnabled:path.row==2?MCDYellowEnabled:MCDSkinEnabled;
+    }else if(path.section==1){
+        title=@[@"底栏隐藏中间三项",@"首页和我的均分（实验）",@"液态玻璃替换原底栏（实验）"][path.row];
+        tag=path.row==2?7:4+path.row;on=path.row==0?MCDTwoTabEnabled:path.row==1?MCDTabBalanceEnabled:MCDGlassEnabled;
+    }else if(path.section==2){
+        if(path.row==0){title=@"顶部优惠活动";on=[MCDMyEnabled containsIndex:17];tag=117;}
+        else if(path.row==1){title=@"已点亮徽章展柜";on=MCDBadgeShowcaseEnabled;tag=6;}
+        else {NSUInteger i=(NSUInteger)path.row-2;title=MCDMyLabels()[i];on=[MCDMyEnabled containsIndex:i];tag=100+(NSInteger)i;}
+    }else{
+        title=@[@"开始手动诊断",@"下次离线首页保存默认皮肤",@"全部还原"][path.row];
+        cell.selectionStyle=UITableViewCellSelectionStyleDefault;cell.textLabel.textColor=path.row==2?UIColor.systemRedColor:UIColor.systemBlueColor;
+        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    }
+    cell.textLabel.text=title;
+    if(tag){UISwitch *sw=[UISwitch new];sw.tag=tag;sw.on=on;sw.accessibilityLabel=title;[sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=sw;}
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path{
+    [tableView deselectRowAtIndexPath:path animated:YES];if(path.section!=3)return;
+    if(path.row==0){MCDSuspendAll();[self.navigationController dismissViewControllerAnimated:YES completion:^{MCDArm();}];}
+    else if(path.row==1){MCDSkinCapturePending=YES;MCDSkinFinding=@"等待离线四项底栏的默认首页";MCDSavePreferences();[self.navigationController dismissViewControllerAnimated:YES completion:nil];}
+    else{MCDResetAll();[self.tableView reloadData];}
+}
+@end
