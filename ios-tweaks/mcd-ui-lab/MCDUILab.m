@@ -268,7 +268,7 @@ static void MCDPreview(UIWindow *w, UIViewController *top, NSArray<UIView *> *ro
         [mock removeFromSuperview]; mock=nil;
         if (inactive) { [NSNotificationCenter.defaultCenter removeObserver:inactive]; inactive=nil; }
     };
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 7：均分预览"
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 8：均分预览"
         message:@"仅看布局，不可点击。关闭或约 12 秒后恢复原状。"
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"恢复并关闭" style:UIAlertActionStyleCancel
@@ -335,19 +335,17 @@ static __weak UIWindow *MCDJobWindow;
 static __weak UIViewController *MCDSettingsOrigin, *MCDPriorTop, *MCDBoundTop;
 static __weak UIView *MCDPriorBar;
 static NSArray<UIView *> *MCDPriorRow;
-static __weak UINavigationItem *MCDBoundItem;
-static UIBarButtonItem *MCDNativeButton;
 static UIButton *MCDHeaderButton;
 static NSTimer *MCDWatcher;
 static __weak UIAlertController *MCDMenu;
 static void MCDOpen(id sender);
-@interface MCDLab7Entry : NSObject
+@interface MCDLab8Entry : NSObject
 - (void)open:(id)sender;
 @end
-@implementation MCDLab7Entry
+@implementation MCDLab8Entry
 - (void)open:(id)sender { MCDOpen(sender); }
 @end
-static MCDLab7Entry *MCDTarget;
+static MCDLab8Entry *MCDTarget;
 
 static void MCDForgetCandidate(void) {
     MCDPriorRow=nil; MCDPriorBar=nil; MCDPriorTop=nil; MCDJob.candidate=false;
@@ -358,19 +356,8 @@ static void MCDCancel(void) {
     if (MCDUndo) MCDUndo();
 }
 static void MCDDetach(void) {
-    UINavigationItem *item=MCDBoundItem;
-    if (item && MCDNativeButton) {
-        NSArray *items=item.rightBarButtonItems;
-        if ([items indexOfObjectIdenticalTo:MCDNativeButton]!=NSNotFound && items.count) {
-            NSMutableArray *kept=[items mutableCopy];
-            [kept removeObjectIdenticalTo:MCDNativeButton];
-            item.rightBarButtonItems=kept.count?kept:nil;
-        } else if (!items.count && item.rightBarButtonItem==MCDNativeButton) {
-            item.rightBarButtonItem=nil;
-        }
-    }
     [MCDHeaderButton removeFromSuperview];
-    MCDHeaderButton=nil; MCDNativeButton=nil; MCDBoundItem=nil; MCDBoundTop=nil;
+    MCDHeaderButton=nil; MCDBoundTop=nil;
 }
 static UIViewController *MCDPage(UIWindow *w) {
     UIViewController *top=MCDTop(w.rootViewController);
@@ -381,19 +368,28 @@ static UIViewController *MCDPage(UIWindow *w) {
             p.isMovingToParentViewController || p.transitionCoordinator) return nil;
     return top;
 }
-// For custom headers inspect only a narrow, centered title band. Never read
-// accessibility values, text fields, right-side detail values or cell models.
+// Read only the exact title and seven known menu labels. Labels need not be
+// individually touchable: the real app may route row taps through its container.
 static BOOL MCDSkipText(UIView *v) {
     return [v isKindOfClass:UITextField.class] || [v isKindOfClass:UITextView.class] ||
            [v isKindOfClass:UISearchBar.class];
 }
+static BOOL MCDLabelOnscreen(UIView *v, UIWindow *w) {
+    if (!MCDLive(v,w)) return NO;
+    CGRect r=MCDRect(v,w);
+    if (CGRectIsEmpty(r) || !CGRectContainsRect(w.bounds,r)) return NO;
+    for (UIView *p=v.superview;p && p!=w;p=p.superview)
+        if (p.clipsToBounds && !CGRectContainsRect(CGRectInset(MCDRect(p,w),-1,-1),r)) return NO;
+    return YES;
+}
 static UILabel *MCDHeader(UIView *v, UIWindow *w, CGRect band, NSUInteger *left, unsigned d) {
-    if (!*left || d>10 || !MCDLive(v,w) || MCDSkipText(v)) return nil;
+    if (!*left || d>16 || !MCDLive(v,w) || MCDSkipText(v)) return nil;
     --*left;
     CGRect r=MCDRect(v,w);
     if (!CGRectIntersectsRect(r,band)) return nil;
     if ([v isKindOfClass:UILabel.class] && CGRectContainsPoint(band,CGPointMake(CGRectGetMidX(r),CGRectGetMidY(r))) &&
-        CGRectGetWidth(r)<=180 && CGRectGetHeight(r)<=52 && [((UILabel *)v).text isEqualToString:@"设置"] && MCDVisibleLabel(v,w)) return (UILabel *)v;
+        CGRectGetHeight(r)<=52 && [((UILabel *)v).text isEqualToString:@"设置"] &&
+        MCDLabelOnscreen(v,w)) return (UILabel *)v;
     for (UIView *child in v.subviews.reverseObjectEnumerator) {
         if (!*left) break;
         UILabel *t=MCDHeader(child,w,band,left,d+1);
@@ -402,120 +398,153 @@ static UILabel *MCDHeader(UIView *v, UIWindow *w, CGRect band, NSUInteger *left,
     return nil;
 }
 static void MCDMarkers(UIView *v, UIWindow *w, CGFloat below, unsigned *mask,
-                       CGFloat *ys, NSUInteger *left, unsigned d) {
-    if (!*left || d>20 || mcd_settings_match(true,*mask) || !MCDLive(v,w) || MCDSkipText(v)) return;
+                       CGFloat *ys, CGRect *last, BOOL *duplicate, NSUInteger *left, unsigned d) {
+    if (!*left || *duplicate || d>24 || !MCDLive(v,w) || MCDSkipText(v) || v==MCDHeaderButton) return;
     --*left;
     CGRect r=MCDRect(v,w);
     if (!CGRectIntersectsRect(w.bounds,r) || CGRectGetMaxY(r)<=below ||
         CGRectGetMinX(r)>CGRectGetWidth(w.bounds)*0.48) return;
-    if ([v isKindOfClass:UILabel.class] && CGRectGetMidY(r)>below) {
-        NSString *s=((UILabel *)v).text;
+    if (([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIButton.class]) &&
+        CGRectGetMidY(r)>below && CGRectGetMinX(r)<CGRectGetWidth(w.bounds)*0.20 &&
+        MCDLabelOnscreen(v,w)) {
+        NSString *s=MCDTitle(v);
         unsigned bit=s.length<=12?mcd_settings_label(s.UTF8String):0;
-        if (bit && !(*mask&bit) && MCDVisibleLabel(v,w)) {
-            BOOL distinct=YES;
-            for (unsigned i=0;i<MCD_SETTINGS_COUNT;i++)
-                if ((*mask&(1u<<i)) && fabs(ys[i]-CGRectGetMidY(r))<18) distinct=NO;
-            if (distinct) {
-                for (unsigned i=0;i<MCD_SETTINGS_COUNT;i++) if (bit==(1u<<i)) ys[i]=CGRectGetMidY(r);
-                *mask|=bit;
+        if (bit) {
+            for (unsigned i=0;i<MCD_SETTINGS_COUNT;i++) if (bit==(1u<<i)) {
+                if (*mask&bit) {
+                    // A button's title label may duplicate its own title at the same position.
+                    if (fabs(ys[i]-CGRectGetMidY(r))>2) *duplicate=YES;
+                } else {
+                    ys[i]=CGRectGetMidY(r); *mask|=bit;
+                    if (i==MCD_SETTINGS_COUNT-1) *last=r;
+                }
             }
         }
     }
     for (UIView *child in v.subviews) {
-        if (!*left || mcd_settings_match(true,*mask)) break;
-        MCDMarkers(child,w,below,mask,ys,left,d+1);
+        if (!*left || *duplicate) break;
+        MCDMarkers(child,w,below,mask,ys,last,duplicate,left,d+1);
     }
 }
-static BOOL MCDBlankHeader(UILabel *title, UIWindow *w, UIView **host, CGRect *slot) {
-    UIView *box=title.superview;
-    if (![box isMemberOfClass:UIView.class] || !box.userInteractionEnabled ||
-        box.gestureRecognizers.count || box.layer.contents || !CGAffineTransformIsIdentity(box.transform)) return NO;
-    CGRect r=MCDRect(box,w);
-    if (CGRectGetWidth(r)<CGRectGetWidth(w.bounds)*0.92 || CGRectGetHeight(r)<44 ||
-        CGRectGetHeight(r)>110 || CGRectGetMaxY(r)>w.safeAreaInsets.top+72) return NO;
-    CGRect q=CGRectMake(CGRectGetMaxX(r)-98,CGRectGetMidY(MCDRect(title,w))-22,86,44);
-    if (!CGRectContainsRect(w.bounds,q) || !CGRectContainsRect(r,q) || CGRectGetMinY(q)<w.safeAreaInsets.top-1) return NO;
-    BOOL back=NO;
-    for (UIView *v in box.subviews) {
-        if (v==MCDHeaderButton) continue;
-        CGRect f=MCDRect(v,w);
-        if (CGRectIntersectsRect(CGRectInset(q,-3,-1),f)) return NO;
-        if (MCDLive(v,w) && [v isKindOfClass:UIControl.class] && CGRectGetMaxX(f)<CGRectGetWidth(w.bounds)*0.35 &&
-            MCDInside([w hitTest:CGPointMake(CGRectGetMidX(f),CGRectGetMidY(f)) withEvent:nil],v)) back=YES;
-    }
-    if (!back) return NO;
-    for (unsigned i=0;i<3;i++) for (unsigned j=0;j<3;j++) {
-        CGPoint p=CGPointMake(CGRectGetMinX(q)+2+41*i,CGRectGetMinY(q)+2+20*j);
+// The screenshot has a large blank field under the "关于麦当劳APP" row.
+// Reject a candidate intersecting an actual label, image, control, cell or
+// decorated leaf view. Plain container views are not treated as content.
+static BOOL MCDTapGesture(UIView *v);
+static BOOL MCDContentInSlot(UIView *v, UIWindow *w, CGRect q, NSUInteger *budget, unsigned depth) {
+    if (!v || v==MCDHeaderButton || !MCDLive(v,w)) return NO;
+    if (!*budget || depth>24) return YES;
+    --*budget;
+    CGRect r=MCDRect(v,w);
+    if (!CGRectIntersectsRect(r,q)) return NO;
+    if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIControl.class] ||
+        [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UITableViewCell.class] ||
+        [v isKindOfClass:UICollectionViewCell.class] || MCDSkipText(v) ||
+        (v.subviews.count==0 && v.layer.contents) ||
+        (MCDTapGesture(v) && (CGRectContainsRect(q,r) || !v.subviews.count))) return YES;
+    for (UIView *child in v.subviews)
+        if (MCDContentInSlot(child,w,q,budget,depth+1)) return YES;
+    return NO;
+}
+static BOOL MCDTapGesture(UIView *v) {
+    for (UIGestureRecognizer *g in v.gestureRecognizers)
+        if (g.enabled && ([g isKindOfClass:UITapGestureRecognizer.class] ||
+                          [g isKindOfClass:UILongPressGestureRecognizer.class])) return YES;
+    return NO;
+}
+static BOOL MCDSlotSamples(UIView *host, UIWindow *w, CGRect q) {
+    // Inspect the original hierarchy, not the button we are revalidating.
+    UIButton *own=MCDHeaderButton.superview==host?MCDHeaderButton:nil;
+    BOOL old=own.userInteractionEnabled;
+    own.userInteractionEnabled=NO;
+    BOOL safe=YES;
+    UIView *base=nil;
+    for (unsigned i=0;safe && i<3;i++) for (unsigned j=0;safe && j<3;j++) {
+        CGPoint p=CGPointMake(CGRectGetMinX(q)+4+(CGRectGetWidth(q)-8)*i/2,
+                              CGRectGetMinY(q)+4+(CGRectGetHeight(q)-8)*j/2);
         UIView *hit=[w hitTest:p withEvent:nil];
-        if (hit!=box && !(MCDHeaderButton.superview==box && MCDInside(hit,MCDHeaderButton))) return NO;
+        if (!hit || !MCDInside(hit,host) || MCDSkipText(hit) ||
+            [hit isKindOfClass:UIControl.class] || MCDTapGesture(hit)) { safe=NO; break; }
+        for (UIView *a=hit;a && a!=host;a=a.superview)
+            if ([a isKindOfClass:UIControl.class] || [a isKindOfClass:UITableViewCell.class] ||
+                [a isKindOfClass:UICollectionViewCell.class] || MCDTapGesture(a)) { safe=NO; break; }
+        if (base && base!=hit) safe=NO;
+        base=hit;
     }
-    *host=box; *slot=[box convertRect:q fromView:w]; return YES;
+    own.userInteractionEnabled=old;
+    return safe && base!=nil;
+}
+static BOOL MCDBlankRow(UIView *host, UIWindow *w, CGRect last, CGRect *slot) {
+    if (!host || !host.userInteractionEnabled || CGRectIsNull(last) ||
+        !CGAffineTransformIsIdentity(host.transform)) return NO;
+    CGRect bounds=MCDRect(host,w);
+    CGFloat screenWidth=CGRectGetWidth(w.bounds);
+    CGFloat left=CGRectGetMinX(w.bounds)+20;
+    CGFloat bottom=CGRectGetMaxY(w.bounds)-w.safeAreaInsets.bottom;
+    if (screenWidth<240) return NO;
+    // If the first candidate overlaps a tall original row, try two lower
+    // candidates; every slot must independently pass the same safe checks.
+    const CGFloat gaps[]={26,42,58};
+    for (unsigned k=0;k<3;k++) {
+        CGRect q=CGRectMake(left,ceil(CGRectGetMaxY(last)+gaps[k]),screenWidth-40,52);
+        if (!mcd_settings_slot(CGRectGetMaxY(last),CGRectGetMinY(q),CGRectGetHeight(q),bottom) ||
+            !CGRectContainsRect(bounds,q) || !CGRectContainsRect(w.bounds,q)) continue;
+        NSUInteger budget=1200;
+        if (MCDContentInSlot(host,w,q,&budget,0) || !budget || !MCDSlotSamples(host,w,q)) continue;
+        *slot=[host convertRect:q fromView:w];
+        return YES;
+    }
+    return NO;
 }
 static MCDEntry MCDDetect(UIWindow *w, UIViewController *top, UIView **host, CGRect *slot, BOOL *settings) {
     *settings=NO;
     if (!top || !w || !MCDLive(top.viewIfLoaded,w)) return MCD_NO_ENTRY;
+    // Native navigation title if available, otherwise a visible centered label
+    // in the top safe-area band. Noninteractive title labels are acceptable.
     UINavigationController *nav=top.navigationController;
     UINavigationBar *bar=nav.navigationBar;
-    BOOL native=nav && !nav.navigationBarHidden && MCDLive(bar,w);
-    UILabel *label=nil;
-    CGFloat below=0;
-    if (native) {
-        if (nav.topViewController!=top || bar.topItem!=top.navigationItem ||
-            !CGRectIntersectsRect(MCDRect(bar,w),w.bounds)) return MCD_NO_ENTRY;
-        UIView *title=top.navigationItem.titleView;
-        if (title && !MCDLive(title,w)) return MCD_NO_ENTRY;
-        if (title ? !([title isKindOfClass:UILabel.class] && [((UILabel *)title).text isEqualToString:@"设置"])
-                  : ![top.navigationItem.title isEqualToString:@"设置"]) return MCD_NO_ENTRY;
-        below=CGRectGetMaxY(MCDRect(bar,w));
-    } else {
-        NSUInteger limit=120;
-        CGRect zone=CGRectMake(CGRectGetMidX(w.bounds)-44,w.safeAreaInsets.top,88,58);
-        label=MCDHeader(top.viewIfLoaded,w,zone,&limit,0);
+    CGFloat safeTop=w.safeAreaInsets.top, below=0;
+    BOOL titleOK=nav && !nav.navigationBarHidden && MCDLive(bar,w) &&
+        nav.topViewController==top && bar.topItem==top.navigationItem &&
+        [top.navigationItem.title isEqualToString:@"设置"];
+    if (titleOK) below=CGRectGetMaxY(MCDRect(bar,w));
+    else {
+        NSUInteger limit=500;
+        CGRect zone=CGRectMake(CGRectGetMidX(w.bounds)-66,safeTop-4,132,78);
+        UILabel *label=MCDHeader(w,w,zone,&limit,0);
         if (!label) return MCD_NO_ENTRY;
+        titleOK=YES;
         below=CGRectGetMaxY(MCDRect(label,w));
     }
-    unsigned mask=0; CGFloat ys[MCD_SETTINGS_COUNT]={0}; NSUInteger budget=650;
-    MCDMarkers(top.viewIfLoaded,w,below,&mask,ys,&budget,0);
-    if (!mcd_settings_match(true,mask)) {
+    unsigned mask=0; CGFloat ys[MCD_SETTINGS_COUNT]={0}; NSUInteger budget=1800;
+    CGRect last=CGRectNull; BOOL duplicate=NO;
+    MCDMarkers(top.viewIfLoaded,w,below,&mask,ys,&last,&duplicate,&budget,0);
+    if (!budget || duplicate || !mcd_settings_match(titleOK,mask) ||
+        !mcd_settings_order(ys,below-12,CGRectGetMaxY(w.bounds)-w.safeAreaInsets.bottom)) {
         static __weak UIViewController *reported;
         if (reported!=top) {
             reported=top;
-            NSLog(@"[MCD_UI7] 设置标题已识别，未确认足够的独立菜单行。请滚回顶部。");
+            NSLog(@"[MCD_UI8] 识别设置标题；固定菜单掩码%u，重复%d，扫描预算%lu。",mask,duplicate,(unsigned long)budget);
         }
         return MCD_NO_ENTRY;
     }
     *settings=YES;
-    if (native) {
-        UINavigationItem *item=top.navigationItem;
-        BOOL empty=!item.rightBarButtonItems.count && !item.rightBarButtonItem;
-        BOOL ours=MCDNativeButton && item==MCDBoundItem && item.rightBarButtonItems.count==1 &&
-                  item.rightBarButtonItems.firstObject==MCDNativeButton;
-        return mcd_entry(true,true,empty || ours,false);
-    }
-    return mcd_entry(true,false,false,MCDBlankHeader(label,w,host,slot));
+    *host=top.viewIfLoaded;
+    return mcd_entry(true,MCDBlankRow(*host,w,last,slot));
 }
 static void MCDInstall(UIViewController *top, MCDEntry mode, UIView *host, CGRect slot) {
-    if (MCDBoundTop==top && mode==MCD_NATIVE_ENTRY && MCDNativeButton &&
-        MCDBoundItem==top.navigationItem && MCDBoundItem.rightBarButtonItem==MCDNativeButton) return;
     if (MCDBoundTop==top && mode==MCD_CUSTOM_ENTRY && MCDHeaderButton.superview==host &&
         CGRectEqualToRect(MCDHeaderButton.frame,slot)) return;
     MCDDetach();
-    if (mode==MCD_NATIVE_ENTRY) {
-        UINavigationItem *nav=top.navigationItem;
-        if (nav.rightBarButtonItems.count || nav.rightBarButtonItem) return;
-        MCDNativeButton=[[UIBarButtonItem alloc] initWithTitle:@"界面精简" style:UIBarButtonItemStylePlain
-            target:MCDTarget action:@selector(open:)];
-        MCDBoundItem=nav; MCDBoundTop=top;
-        nav.rightBarButtonItem=MCDNativeButton;
-    } else if (mode==MCD_CUSTOM_ENTRY && host) {
-        UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
-        [b setTitle:@"界面精简" forState:UIControlStateNormal];
-        [b addTarget:MCDTarget action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
-        b.frame=slot; MCDHeaderButton=b; MCDBoundTop=top;
-        [host addSubview:b];
-    }
+    if (mode!=MCD_CUSTOM_ENTRY || !host) return;
+    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:@"界面精简  ›" forState:UIControlStateNormal];
+    b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+    b.titleLabel.font=[UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    b.accessibilityLabel=@"界面精简";
+    [b addTarget:MCDTarget action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
+    b.frame=slot; MCDHeaderButton=b; MCDBoundTop=top;
+    [host addSubview:b];
 }
-
 // Record only an actual UIKit class or a fixed safe category. Never emit
 // controller names, item titles, gesture targets or arbitrary app class names.
 static NSString *MCDHit(UIView *hit, UITabBar *bar) {
@@ -581,18 +610,16 @@ static void MCDOpen(id sender) {
     if (!top || top!=MCDBoundTop) { MCDDetach(); return; }
     UIView *host=nil; CGRect slot=CGRectZero; BOOL settings=NO;
     MCDEntry mode=MCDDetect(w,top,&host,&slot,&settings);
-    BOOL native=mode==MCD_NATIVE_ENTRY && sender==MCDNativeButton &&
-        MCDBoundItem==top.navigationItem && top.navigationItem.rightBarButtonItem==sender;
     BOOL custom=mode==MCD_CUSTOM_ENTRY && sender==MCDHeaderButton &&
         MCDHeaderButton.superview==host && CGRectEqualToRect(MCDHeaderButton.frame,slot);
-    if (!settings || (!native && !custom)) { MCDDetach(); return; }
+    if (!settings || !custom) { MCDDetach(); return; }
     MCDForgetCandidate();
     NSString *status=MCDLastReport ?: @"暂无诊断";
     if (mcd_pending(&MCDJob,NSProcessInfo.processInfo.systemUptime))
         status=MCDJob.mode==MCD_READ?@"已预约首页诊断":@"已预约均分预览";
     NSString *message=[NSString stringWithFormat:
         @"预约后请在 45 秒内回到首页顶部，停留约 3 秒。再来这里查看诊断。均分仅预览，不可点击。\n\n%@",status];
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"界面精简 · 实验 7"
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"界面精简 · 实验 8"
         message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak UIWindow *window=w;
     __weak UIViewController *origin=top;
@@ -600,6 +627,14 @@ static void MCDOpen(id sender) {
         handler:^(__unused UIAlertAction *a){ MCDRequestHome(MCD_READ,window,origin); }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"预约均分视觉预览（12 秒）" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *a){ MCDRequestHome(MCD_PREVIEW,window,origin); }]];
+    if (MCDLastReport.length)
+        [menu addAction:[UIAlertAction actionWithTitle:@"复制上次诊断" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *a){
+                NSString *report=MCDLastReport;
+                if (report.length) [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text":report}]
+                    options:@{UIPasteboardOptionLocalOnly:@YES,
+                              UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:180]}];
+            }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"还原并取消预约" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *a){ MCDCancel(); MCDLastReport=@"已取消，未保留实验布局。"; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
@@ -625,13 +660,13 @@ static void MCDTick(void) {
             static __weak UIViewController *reported;
             if (reported!=top) {
                 reported=top;
-                NSLog(@"[MCD_UI7] 已确认设置页，右侧已有按钮或无法证明自定义顶栏有安全空位。");
+                NSLog(@"[MCD_UI8] 已确认设置页，但关于项下方的空白区域未通过安全检查。");
             }
         }
         MCDInstall(top,entry,host,slot);
         return;
     }
-    if (MCDBoundTop || MCDNativeButton || MCDHeaderButton) MCDDetach();
+    if (MCDBoundTop || MCDHeaderButton) MCDDetach();
     if (MCDJob.mode==MCD_IDLE) return;
     NSArray<UIView *> *row=nil;
     UITabBar *bar=nil;
@@ -660,8 +695,8 @@ static void MCDTick(void) {
 static void MCDResume(void) {
     if (MCDWatcher || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
     if (!MCDTarget) {
-        MCDTarget=[MCDLab7Entry new];
-        NSLog(@"[MCD_UI7] 已启用设置页识别。若无入口，请核对标题、可见菜单行与顶栏空位。");
+        MCDTarget=[MCDLab8Entry new];
+        NSLog(@"[MCD_UI8] 已启用设置页识别。若无入口，请核对七项菜单和底部空白。");
     }
     MCDWatcher=[NSTimer scheduledTimerWithTimeInterval:1.25 repeats:YES block:^(__unused NSTimer *t){ MCDTick(); }];
 }

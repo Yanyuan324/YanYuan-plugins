@@ -71,19 +71,29 @@ int main(void) {
     assert(mcd_settings_label("隐私")==4 && mcd_settings_label("隐私政策摘要")==8);
     assert(mcd_settings_label("个人信息共享清单")==16 && mcd_settings_label("联系客服")==32);
     assert(mcd_settings_label("关于麦当劳")==64);
+    assert(mcd_settings_label("关于麦当劳APP")==64 && mcd_settings_label("关于麦当劳 APP")==64);
     assert(!mcd_settings_label(NULL) && !mcd_settings_label("其他设置") && !mcd_settings_label("关于麦当劳 "));
     for (unsigned mask=0;mask<128;mask++) {
         unsigned count=0;
         for (unsigned j=mask;j;j&=(j-1)) ++count;
         assert(!mcd_settings_match(false,mask));
-        assert(mcd_settings_match(true,mask)==(count>=3 && (mask&88)!=0));
+        assert(mcd_settings_match(true,mask)==(count==7));
     }
-    for (unsigned bits=0;bits<16;bits++) {
-        MCDEntry e=mcd_entry(bits&1,bits&2,bits&4,bits&8);
-        bool native=(bits&7)==7, custom=(bits&11)==9;
-        assert((e==MCD_NATIVE_ENTRY)==native && (e==MCD_CUSTOM_ENTRY)==custom);
-        assert((e==MCD_NO_ENTRY)==(!native && !custom));
+    for (unsigned bits=0;bits<4;bits++) {
+        MCDEntry e=mcd_entry(bits&1,bits&2);
+        assert((e==MCD_CUSTOM_ENTRY)==(bits==3));
     }
+    double ys[]={130,207,282,334,387,439,491};
+    assert(mcd_settings_order(ys,80,920));
+    for (unsigned i=0;i<7;i++) {
+        double orig=ys[i]; ys[i]=NAN;
+        assert(!mcd_settings_order(ys,80,920)); ys[i]=orig;
+        ys[i]=i?ys[i-1]:80; assert(!mcd_settings_order(ys,80,920)); ys[i]=orig;
+    }
+    assert(mcd_settings_slot(500,526,52,920));
+    assert(!mcd_settings_slot(500,510,52,920));
+    assert(!mcd_settings_slot(500,526,52,580));
+    assert(!mcd_settings_slot(500,526,40,920));
     for (MCDMode mode=MCD_READ;mode<=MCD_PREVIEW;mode++) {
         for (unsigned b=0;b<32;b++) {
             MCDRequest r={0}; mcd_arm(&r,mode,100);
@@ -113,5 +123,5 @@ int main(void) {
         job=(MCDRequest){0};
         assert(!mcd_step(&job,11,true,false,true,true));
     }
-    puts("V7 passed: 53136 tab cases, 256 title/row masks, 16 slot states, 64 request states + lifecycle sequences");
+    puts("V8 passed: 53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

@@ -46,19 +46,31 @@ static inline unsigned mcd_settings_label(const char *s) {
     static const char *const known[]={"语言","缓存","隐私","隐私政策摘要",
                                      "个人信息共享清单","联系客服","关于麦当劳"};
     if (!s) return 0;
+    if (!strcmp(s,"关于麦当劳APP") || !strcmp(s,"关于麦当劳 APP")) return 1u<<6;
     for (unsigned i=0;i<MCD_SETTINGS_COUNT;i++) if (!strcmp(s,known[i])) return 1u<<i;
     return 0;
 }
+// Exact ordered screenshot markers; separate rows, no missing/skipped entries.
 static inline bool mcd_settings_match(bool title,unsigned mask) {
-    unsigned distinct=0;
-    for (unsigned i=0;i<MCD_SETTINGS_COUNT;i++) if (mask&(1u<<i)) ++distinct;
-    return title && distinct>=3 && (mask&((1u<<3)|(1u<<4)|(1u<<6)))!=0;
+    return title && mask==((1u<<MCD_SETTINGS_COUNT)-1);
 }
-typedef enum { MCD_NO_ENTRY, MCD_NATIVE_ENTRY, MCD_CUSTOM_ENTRY } MCDEntry;
-static inline MCDEntry mcd_entry(bool settings,bool native,bool freeSlot,bool safeCustom) {
-    if (!settings) return MCD_NO_ENTRY;
-    if (native) return freeSlot ? MCD_NATIVE_ENTRY : MCD_NO_ENTRY;
-    return safeCustom ? MCD_CUSTOM_ENTRY : MCD_NO_ENTRY;
+static inline bool mcd_settings_order(const double *ys,double titleY,double bottom) {
+    if (!ys || !isfinite(titleY) || !isfinite(bottom)) return false;
+    double prior=titleY;
+    for (unsigned i=0;i<MCD_SETTINGS_COUNT;i++) {
+        if (!isfinite(ys[i]) || ys[i]-prior<24 || ys[i]>=bottom) return false;
+        prior=ys[i];
+    }
+    return true;
+}
+static inline bool mcd_settings_slot(double lastBottom,double buttonTop,double buttonHeight,double safeBottom) {
+    return isfinite(lastBottom) && isfinite(buttonTop) && isfinite(buttonHeight) &&
+           isfinite(safeBottom) && buttonTop-lastBottom>=24 &&
+           buttonHeight>=44 && buttonHeight<=60 && buttonTop+buttonHeight<=safeBottom-8;
+}
+typedef enum { MCD_NO_ENTRY, MCD_CUSTOM_ENTRY } MCDEntry;
+static inline MCDEntry mcd_entry(bool settings,bool safeCustom) {
+    return settings && safeCustom ? MCD_CUSTOM_ENTRY : MCD_NO_ENTRY;
 }
 typedef enum { MCD_IDLE, MCD_READ, MCD_PREVIEW } MCDMode;
 typedef struct { MCDMode mode; double deadline; unsigned polls; bool candidate; } MCDRequest;
