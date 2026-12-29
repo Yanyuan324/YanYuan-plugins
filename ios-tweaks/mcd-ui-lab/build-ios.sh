@@ -12,6 +12,21 @@ build="${3:-202612152023}"
 for xcode in /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app /Applications/Xcode_26.1.1.app /Applications/Xcode_26.0.1.app /Applications/Xcode_26.app; do
   if [[ -d "$xcode/Contents/Developer" ]]; then export DEVELOPER_DIR="$xcode/Contents/Developer"; break; fi
 done
+# Prevent the known UITableView row-estimation recursion from returning.
+python3 - <<'PY'
+from pathlib import Path
+src=Path("MCDUILab.m").read_text()
+block=src.split("@implementation MCDLab14MyDelegate",1)[1].split("static MCDLab14MyDelegate *MCDMyDelegate",1)[0]
+for signature in (
+    "- (BOOL)validForCallbacks:",
+    "- (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:",
+    "- (CGFloat)tableView:(UITableView *)table estimatedHeightForRowAtIndexPath:",
+    "- (NSIndexPath *)tableView:(UITableView *)table willSelectRowAtIndexPath:",
+):
+    body=block.split(signature,1)[1].split("\n}",1)[0]
+    assert not any(name in body for name in ("MCDTableSignature","numberOfRows","numberOfSections","visibleCells","beginUpdates","endUpdates")), signature
+print("Row callback recursion guard passed")
+PY
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }

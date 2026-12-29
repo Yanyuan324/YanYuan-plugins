@@ -1080,28 +1080,36 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
 @property(nonatomic,copy) NSArray<NSNumber *> *signature;
 @property(nonatomic,copy) NSSet<NSIndexPath *> *hiddenPaths;
 @property(nonatomic) BOOL invalid;
+- (BOOL)validForCallbacks:(UITableView *)table;
 - (BOOL)validFor:(UITableView *)table;
 @end
 @implementation MCDLab14MyDelegate
 - (BOOL)respondsToSelector:(SEL)selector { return [super respondsToSelector:selector] || [self.original respondsToSelector:selector]; }
 - (id)forwardingTargetForSelector:(SEL)selector { return [self.original respondsToSelector:selector]?self.original:[super forwardingTargetForSelector:selector]; }
-- (BOOL)validFor:(UITableView *)table {
+// UIKit calls these delegate methods while building its internal row data.
+// Never query table.numberOfSections/numberOfRows here: the crash log showed
+// that doing so re-enters estimatedHeightForRow and exhausts the stack.
+- (BOOL)validForCallbacks:(UITableView *)table {
     return UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
         !self.invalid && self.original && self.source && table==self.table && table.delegate==self &&
-        table.dataSource==self.source && self.tabs && (self.tabs.viewControllers.count==4||self.tabs.viewControllers.count==5) && self.tabs.selectedIndex==self.tabs.viewControllers.count-1 &&
-        [MCDTableSignature(table) isEqualToArray:self.signature];
+        table.dataSource==self.source && self.tabs && (self.tabs.viewControllers.count==4||self.tabs.viewControllers.count==5) && self.tabs.selectedIndex==self.tabs.viewControllers.count-1;
+}
+// This full validation is only for the external foreground refresh, never
+// called by row-height/estimated-height/selection delegate callbacks.
+- (BOOL)validFor:(UITableView *)table {
+    return [self validForCallbacks:table]&&[MCDTableSignature(table) isEqualToArray:self.signature];
 }
 - (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)path {
-    if([self validFor:table] && [self.hiddenPaths containsObject:path])return 0.01;
+    if([self validForCallbacks:table] && [self.hiddenPaths containsObject:path])return 0.01;
     return [self.original respondsToSelector:_cmd]?[self.original tableView:table heightForRowAtIndexPath:path]:table.rowHeight;
 }
 - (CGFloat)tableView:(UITableView *)table estimatedHeightForRowAtIndexPath:(NSIndexPath *)path {
-    if([self validFor:table] && [self.hiddenPaths containsObject:path])return 0.01;
+    if([self validForCallbacks:table] && [self.hiddenPaths containsObject:path])return 0.01;
     if([self.original respondsToSelector:_cmd])return [self.original tableView:table estimatedHeightForRowAtIndexPath:path];
     return table.estimatedRowHeight;
 }
 - (NSIndexPath *)tableView:(UITableView *)table willSelectRowAtIndexPath:(NSIndexPath *)path {
-    if([self validFor:table] && [self.hiddenPaths containsObject:path])return nil;
+    if([self validForCallbacks:table] && [self.hiddenPaths containsObject:path])return nil;
     return [self.original respondsToSelector:_cmd]?[self.original tableView:table willSelectRowAtIndexPath:path]:path;
 }
 - (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
@@ -1119,6 +1127,15 @@ static BOOL MCDUpdatingHeights=NO;
 static void MCDSavePreferences(void);
 static UITabBarController *MCDEntryContext(UIWindow *w,UIViewController *top);
 #include "MCDSkin.inc"
+static BOOL MCDMyVisualEligible(UITableView *table,NSUInteger kind,UIView *v) {
+    if(![MCDMyEnabled containsIndex:kind])return NO;
+    if(kind<5)return YES;
+    if(!MCDMyDelegate||![MCDMyDelegate validForCallbacks:table])return NO;
+    UITableViewCell *cell=MCDCell(v);NSIndexPath *path=cell?[table indexPathForCell:cell]:nil;
+    return path&&[MCDMyDelegate.hiddenPaths containsObject:path]&&
+        [MCDMyDelegate.mapping[path] unsignedIntegerValue]==kind&&
+        MCDMyRawMatches(cell,kind)&&CGRectGetHeight(cell.bounds)<=2.0;
+}
 static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     if (!MCDMyEnabled.count || !MCDIsMine(top)) { MCDRestoreMy(); return; }
     NSMutableArray<UITableView *> *tables=[NSMutableArray array]; NSUInteger budget=3000;
@@ -1129,7 +1146,7 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
     for (UITableViewCell *cell in tables[0].visibleCells) {
         NSUInteger kind=MCDMyCouponShape(w,cell)?17:MCDMyListKind(w,cell);
-        if(kind==NSNotFound && MCDMyDelegate && [MCDMyDelegate validFor:tables[0]]) {
+        if(kind==NSNotFound && MCDMyDelegate && [MCDMyDelegate validForCallbacks:tables[0]]) {
             NSIndexPath *path=[tables[0] indexPathForCell:cell];NSNumber *expected=path?MCDMyDelegate.mapping[path]:nil;
             if(expected&&[MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawMatches(cell,expected.unsignedIntegerValue))kind=expected.unsignedIntegerValue;
         }
@@ -1142,12 +1159,12 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     // visibility change. No UITableView model, data source or row count changes.
     for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) {
         NSNumber *kind=[MCDMyHidden objectForKey:v];
-        if (targets[kind]!=v || ![MCDMyEnabled containsIndex:kind.unsignedIntegerValue] || !MCDVisualBound(v)) {
+        if (targets[kind]!=v || !MCDMyVisualEligible(tables[0],kind.unsignedIntegerValue,v) || !MCDVisualBound(v)) {
             MCDVisualRestore(v); [MCDMyHidden removeObjectForKey:v];
         }
     }
     [targets enumerateKeysAndObjectsUsingBlock:^(NSNumber *kind,UIView *v,__unused BOOL *stop){
-        if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue] && !v.hidden && ![MCDMyHidden objectForKey:v]) {
+        if(MCDMyVisualEligible(tables[0],kind.unsignedIntegerValue,v) && !v.hidden && ![MCDMyHidden objectForKey:v]) {
             if(MCDVisualHide(v)) [MCDMyHidden setObject:kind forKey:v];
         }
     }];

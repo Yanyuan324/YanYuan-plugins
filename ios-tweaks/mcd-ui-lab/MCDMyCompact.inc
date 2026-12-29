@@ -109,6 +109,9 @@ static BOOL MCDMyExtendMapping(MCDLab14MyDelegate *proxy,NSDictionary<NSIndexPat
     proxy.mapping=merged;return YES;
 }
 static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *table) {
+    // Delegate callbacks never enter here. Only inspect row signatures or
+    // mutate the scoped proxy when the foreground table is stable.
+    if(!MCDCanRelayout(table)){MCDMyLayoutFinding=@"等待列表停止更新或滚动";return;}
     NSUInteger first=[MCDMyEnabled indexGreaterThanOrEqualToIndex:5];
     if(first==NSNotFound||first>17){MCDStopMyCollapse();MCDMyLayoutFinding=@"未选择需收起的列表项";return;}
     if(MCDMyDelegate&&(![MCDMyDelegate validFor:table]||MCDMyDelegate.tabs!=MCDTabs(top)))MCDStopMyCollapse();
@@ -116,6 +119,9 @@ static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *t
     if(!MCDMyDelegate){
         if(!MCDCanRelayout(table)){MCDMyLayoutFinding=@"等待列表停止滚动";return;}
         NSDictionary *mapping=MCDMyVisibleMapping(w,table);id<UITableViewDelegate> original=table.delegate;
+        BOOL requested=NO;
+        for(NSNumber *kind in mapping.allValues)if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue]){requested=YES;break;}
+        if(!requested){MCDMyLayoutFinding=@"等待所选项目的原生行匹配";return;}
         if(!mapping||!original||!table.dataSource||object_getClass(table)!=UITableView.class){
             MCDMyLayoutFinding=@"等待识别顶部优惠行或完整12项原生列表";return;
         }
