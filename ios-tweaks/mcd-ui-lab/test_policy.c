@@ -59,5 +59,39 @@ int main(void) {
             accepted+=eligible; ++cases;
         }
     assert(accepted==2 && cases==392);
-    puts("V4: 23 base assertions, bounded prompt tests and 392 target cases passed");
+    assert(mcd_item_class("MCDTabItemView"));
+    assert(!mcd_item_class(NULL) && !mcd_item_class("Other.MCDTabItemView"));
+    assert(!mcd_item_class("MCDTabItemView2") && !mcd_item_class("UITabBar"));
+    assert(!mcd_slot(0,0,440,0,0,88,49) && !mcd_slot(5,5,440,440,0,88,49));
+    assert(!mcd_slot(5,0,440,0,0,88,16) && !mcd_slot(5,0,440,0,0,88,83));
+    assert(!mcd_slot(5,0,440,3,0,88,49) && !mcd_slot(5,0,440,0,3,88,49));
+    assert(!mcd_slot(5,0,440,0,0,92,49) && !mcd_slot(5,0,NAN,0,0,88,49));
+    assert(!mcd_middle(3,1) && !mcd_middle(6,3) && !mcd_middle(5,5));
+    unsigned ordered=0, valid=0;
+    for (size_t n=4;n<=5;n++) {
+        unsigned total=1, hidden=0;
+        for (size_t i=0;i<n;i++) {
+            double width=440.0/n;
+            assert(mcd_slot(n,i,440,width*i,0,width,49));
+            assert(mcd_middle(n,i)==(i>0 && i+1<n));
+            hidden+=mcd_middle(n,i);
+            total*=6;
+        }
+        assert(hidden==n-2);
+        for (unsigned packed=0;packed<total;packed++) {
+            MCDTabKind k[5]={0};
+            unsigned seq=packed;
+            for (size_t j=0;j<n;j++) { k[j]=(MCDTabKind)(seq%6); seq/=6; }
+            bool exact=k[0]==MCD_HOME && k[1]==MCD_DRAW && k[n-2]==MCD_MALL &&
+                       k[n-1]==MCD_MINE && (n==4 || k[2]==MCD_GOLD);
+            assert(mcd_at_home_row(k,n,false,(size_t)-1)==exact);
+            for (size_t sel=0;sel<=n;sel++) {
+                bool pass=mcd_at_home_row(k,n,true,sel);
+                assert(pass==(exact && sel==0));
+                valid+=pass; ++ordered;
+            }
+        }
+    }
+    assert(valid==2 && ordered==53136);
+    puts("V5: 23 baseline checks, prompt, 392 rechecks, geometry, class, 9072 unselected and 53136 selected cases passed");
 }

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include <math.h>
 
 typedef enum { MCD_UNKNOWN, MCD_HOME, MCD_MINE, MCD_DRAW, MCD_GOLD, MCD_MALL } MCDTabKind;
 static inline MCDTabKind mcd_tab_kind(const char *title) {
@@ -14,10 +15,28 @@ static inline MCDTabKind mcd_tab_kind(const char *title) {
     if (!strcmp(title, "麦麦商城") || !strcmp(title, "M-Mall")) return MCD_MALL;
     return MCD_UNKNOWN;
 }
-static inline bool mcd_can_filter(const MCDTabKind *kinds, size_t count, size_t selected) {
-    if (!kinds || (count != 4 && count != 5) || selected != 0) return false;
+static inline bool mcd_row_order(const MCDTabKind *kinds, size_t count) {
+    if (!kinds || (count != 4 && count != 5)) return false;
     if (kinds[0] != MCD_HOME || kinds[1] != MCD_DRAW || kinds[count-2] != MCD_MALL || kinds[count-1] != MCD_MINE) return false;
     return count==4 || kinds[2]==MCD_GOLD;
+}
+static inline bool mcd_can_filter(const MCDTabKind *kinds, size_t count, size_t selected) {
+    return selected==0 && mcd_row_order(kinds,count);
+}
+static inline bool mcd_item_class(const char *name) {
+    return name && !strcmp(name,"MCDTabItemView");
+}
+// Coordinates relative to the bar, in points. No device-specific screen width.
+static inline bool mcd_slot(size_t n,size_t i,double width,double x,double y,double w,double h) {
+    if ((n!=4 && n!=5) || i>=n || !isfinite(width) || width<=0) return false;
+    double cell=width/n;
+    return fabs(x-i*cell)<=2 && fabs(w-cell)<=2 && fabs(y)<=2 && fabs(h-49)<=2;
+}
+static inline bool mcd_at_home_row(const MCDTabKind *k,size_t n,bool known,size_t index) {
+    return known ? mcd_can_filter(k,n,index) : mcd_row_order(k,n);
+}
+static inline bool mcd_middle(size_t n, size_t i) {
+    return (n==4 || n==5) && i>0 && i<n-1;
 }
 static inline bool mcd_keep(MCDTabKind k) { return k==MCD_HOME||k==MCD_MINE; }
 
