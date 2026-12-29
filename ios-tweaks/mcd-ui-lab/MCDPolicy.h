@@ -12,7 +12,7 @@ static inline MCDTabKind mcd_tab_kind(const char *title) {
     if (!strcmp(title, "我的") || !strcmp(title, "Mine") || !strcmp(title, "My Account")) return MCD_MINE;
     if (!strcmp(title, "积分抽奖") || !strcmp(title, "奖励计划")) return MCD_DRAW;
     if (!strcmp(title, "麦金卡") || !strcmp(title, "My Gold")) return MCD_GOLD;
-    if (!strcmp(title, "麦麦商城") || !strcmp(title, "M-Mall")) return MCD_MALL;
+    if (!strcmp(title, "麦麦商城") || !strcmp(title, "麦有礼") || !strcmp(title, "M-Mall")) return MCD_MALL;
     return MCD_UNKNOWN;
 }
 static inline bool mcd_row_order(const MCDTabKind *kinds, size_t count) {
@@ -44,6 +44,19 @@ static inline bool mcd_keep(MCDTabKind k) { return k==MCD_HOME||k==MCD_MINE; }
 static inline bool mcd_native_entry_allowed(const MCDTabKind *k,size_t n,size_t selected,
     bool mapped,bool geometry,bool hit) {
     return (n==4||n==5) && (selected==0 || selected==n-1) && mapped && geometry && hit && mcd_row_order(k,n);
+}
+// For explicit hide-middle, changing marketing labels do not define the
+// target. All slot geometry/controls/item identities must already match;
+// endpoints must be verified, and no extra Home/Mine may occur in the middle.
+static inline bool mcd_native_compact_allowed(const MCDTabKind *k,size_t n,size_t selected,
+    bool mapped,bool geometry,bool hit) {
+    if(!k||(n!=4&&n!=5)||(selected!=0&&selected!=n-1)||!mapped||!geometry||!hit||
+       k[0]!=MCD_HOME||k[n-1]!=MCD_MINE)return false;
+    for(size_t i=1;i<n-1;i++)if(mcd_keep(k[i]))return false;
+    return true;
+}
+static inline bool mcd_compact_progress(size_t previous,size_t current,unsigned pass) {
+    return pass<13&&current>previous&&current<=13;
 }
 // Entry and request policy. A request is local to one foreground window.
 enum { MCD_SETTINGS_COUNT=7, MCD_MAX_POLLS=36 };

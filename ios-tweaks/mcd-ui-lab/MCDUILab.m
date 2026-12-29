@@ -716,7 +716,7 @@ static NSArray<NSArray<UIView *> *> *MCDNativeRow(UIWindow *w,UIViewController *
         UIView *hit=[w hitTest:CGPointMake(CGRectGetMidX(g),CGRectGetMidY(g)) withEvent:nil];
         if (!MCDInside(hit,c)) return nil;
     }
-    return mcd_native_entry_allowed(kinds,n,tabs.selectedIndex,true,true,true)?@[visual,native]:nil;
+    return mcd_native_compact_allowed(kinds,n,tabs.selectedIndex,true,true,true)?@[visual,native]:nil;
 }
 static BOOL MCDHasTap(UIView *v) {
     for (UIGestureRecognizer *g in v.gestureRecognizers)
@@ -1176,7 +1176,18 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     NSMutableArray<UITableView *> *tables=[NSMutableArray array]; NSUInteger budget=3000;
     MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
     if (!budget || tables.count!=1) { MCDRestoreMy(); return; }
-    MCDUpdateMyCollapse(w,top,tables[0]);
+    UITableView *table=tables[0];
+    [UIView performWithoutAnimation:^{
+        // Force only the currently visible layout before each bounded pass.
+        // No offscreen data-source calls; never use cached paths as authority.
+        for(unsigned pass=0;pass<13;pass++){
+            NSUInteger before=MCDMyDelegate.hiddenPaths.count;
+            MCDUpdateMyCollapse(w,top,table);
+            if(!MCDMyDelegate||MCDMyDelegate.table!=table||MCDMyDelegate.invalid||
+               !mcd_compact_progress(before,MCDMyDelegate.hiddenPaths.count,pass)||!MCDCanRelayout(table))break;
+            [table layoutIfNeeded];
+        }
+    }];
     NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
     NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
     for (UITableViewCell *cell in tables[0].visibleCells) {
@@ -1227,8 +1238,8 @@ static void MCDRestoreTabs(void) {
         for(NSUInteger i=0;i<all.count;i++){
             UIView *v=all[i];
             if(v.superview!=MCDPreviewBar)continue;
-            NSUInteger slot=i%5;
-            if(slot>0&&slot<4) v.hidden=NO;
+            NSUInteger n=MCDPreviewRow.firstObject.count,slot=i%n;
+            if(mcd_middle(n,slot)) v.hidden=NO;
             else if(MCDRectEqual(v.frame,[MCDDesiredFrames[i] CGRectValue])) v.frame=[MCDOriginalFrames[i] CGRectValue];
         }
     }
@@ -1237,20 +1248,21 @@ static void MCDRestoreTabs(void) {
 static BOOL MCDPreviewValid(UIWindow *w,UIViewController *top) {
     UITabBarController *tabs=MCDTabs(top); UITabBar *bar=tabs.tabBar;
     if (!MCDPreviewRow || !w || !MCDLive(bar,w) || bar!=MCDPreviewBar ||
-        tabs.viewControllers.count!=5 || ![bar.items isEqualToArray:MCDPreviewItems] ||
-        (tabs.selectedIndex!=0 && tabs.selectedIndex!=4) || bar.selectedItem!=bar.items[tabs.selectedIndex]) return NO;
+        !mcd_entry_context_allowed(tabs.viewControllers.count,tabs.selectedIndex)||tabs.viewControllers.count!=MCDPreviewRow.firstObject.count||![bar.items isEqualToArray:MCDPreviewItems] ||
+        bar.items.count!=tabs.viewControllers.count || bar.selectedItem!=bar.items[tabs.selectedIndex]) return NO;
     if(!MCDRectEqual(MCDRect(bar,w),MCDPreviewGlobalFrame)||!MCDRectEqual(bar.bounds,MCDPreviewBounds))return NO;
-    for(NSUInteger i=0;i<5;i++) if(tabs.viewControllers[i].tabBarItem!=bar.items[i])return NO;
+    NSUInteger n=tabs.viewControllers.count;
+    for(NSUInteger i=0;i<n;i++) if(tabs.viewControllers[i].tabBarItem!=bar.items[i])return NO;
     NSArray *all=[MCDPreviewRow.firstObject arrayByAddingObjectsFromArray:MCDPreviewRow.lastObject];
-    for (NSUInteger i=0;i<10;i++) {
-        UIView *v=all[i]; NSUInteger slot=i%5;
-        if(v.superview!=bar || ((slot>0&&slot<4)?!v.hidden:v.hidden))return NO;
-        if((slot==0||slot==4) && !MCDRectEqual(v.frame,[MCDDesiredFrames[i] CGRectValue]))return NO;
+    for (NSUInteger i=0;i<2*n;i++) {
+        UIView *v=all[i]; NSUInteger slot=i%n;
+        if(v.superview!=bar || (mcd_middle(n,slot)?!v.hidden:v.hidden))return NO;
+        if((slot==0||slot==n-1) && !MCDRectEqual(v.frame,[MCDDesiredFrames[i] CGRectValue]))return NO;
     }
-    if(MCDItemLabel(MCDPreviewRow.firstObject[0],w)!=MCD_HOME || MCDItemLabel(MCDPreviewRow.firstObject[4],w)!=MCD_MINE)return NO;
+    if(MCDItemLabel(MCDPreviewRow.firstObject[0],w)!=MCD_HOME || MCDItemLabel(MCDPreviewRow.firstObject[n-1],w)!=MCD_MINE)return NO;
     CGRect r=MCDRect(bar,w);
     for(int side=0;side<2;side++) {
-        UIView *native=MCDPreviewRow.lastObject[side?4:0];
+        UIView *native=MCDPreviewRow.lastObject[side?n-1:0];
         if(!MCDLive(native,w)||!native.userInteractionEnabled||![(UIControl *)native isEnabled])return NO;
         CGRect f=MCDRect(native,w);
         if(!MCDTabPreviewBalanced){
@@ -1280,7 +1292,8 @@ static NSArray<NSArray<UIView *> *> *MCDActiveRow(UIWindow *w,UIViewController *
     return MCDNativeRow(w,top);
 }
 static BOOL MCDApplyTwoTabs(UIWindow *w,UIViewController *top,NSArray<NSArray<UIView *> *> *row) {
-    if (!MCDTwoTabEnabled || !row || MCDPreviewRow || row.firstObject.count!=5 || row.lastObject.count!=5)return NO;
+    NSUInteger n=row.firstObject.count;
+    if (!MCDTwoTabEnabled || !row || MCDPreviewRow || (n!=4&&n!=5) || row.lastObject.count!=n)return NO;
     UITabBarController *tabs=MCDTabs(top); UITabBar *bar=tabs.tabBar;
     NSArray *all=[row.firstObject arrayByAddingObjectsFromArray:row.lastObject];
     NSMutableArray *original=[NSMutableArray array],*desired=[NSMutableArray array];
@@ -1289,19 +1302,19 @@ static BOOL MCDApplyTwoTabs(UIWindow *w,UIViewController *top,NSArray<NSArray<UI
     MCDPreviewRow=row; MCDPreviewBar=bar; MCDPreviewItems=[bar.items copy]; MCDTabPreviewBalanced=MCDTabBalanceEnabled&&!MCDTabBalanceFailed;
     MCDTabPreviewCompact=MCDTabPreviewBalanced&&MCDTabCompactPreferred;
     MCDPreviewGlobalFrame=MCDRect(bar,w); MCDPreviewBounds=bar.bounds;
-    for (NSUInteger i=0;i<10;i++) {
+    for (NSUInteger i=0;i<2*n;i++) {
         UIView *v=all[i]; CGRect f=v.frame; [original addObject:[NSValue valueWithCGRect:f]];
-        NSUInteger slot=i%5;
-        if(MCDTabPreviewBalanced && (slot==0||slot==4)) {
-            if(i<5||MCDTabPreviewCompact) f.origin.x=left+width*(slot==0?0.25:0.75)-CGRectGetWidth(f)/2;
+        NSUInteger slot=i%n;
+        if(MCDTabPreviewBalanced && (slot==0||slot==n-1)) {
+            if(i<n||MCDTabPreviewCompact) f.origin.x=left+width*(slot==0?0.25:0.75)-CGRectGetWidth(f)/2;
             else { f.origin.x=left+width*(slot==0?0:0.5); f.size.width=width/2; }
         }
         [desired addObject:[NSValue valueWithCGRect:f]];
     }
     MCDOriginalFrames=original; MCDDesiredFrames=desired;
-    for(NSUInteger i=0;i<10;i++){
-        UIView *v=all[i]; NSUInteger slot=i%5;
-        if(slot>0&&slot<4)v.hidden=YES; else v.frame=[desired[i] CGRectValue];
+    for(NSUInteger i=0;i<2*n;i++){
+        UIView *v=all[i]; NSUInteger slot=i%n;
+        if(mcd_middle(n,slot))v.hidden=YES; else v.frame=[desired[i] CGRectValue];
     }
     if(!MCDPreviewValid(w,top)){
         BOOL balanced=MCDTabPreviewBalanced,compact=MCDTabPreviewCompact; MCDRestoreTabs();
@@ -1335,6 +1348,18 @@ static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top);
 #include "MCDSettings14.inc"
 // Only accept the original tab controller on its Home or Mine root page.
 // The middle items may be hidden or their geometry temporarily changing.
+static UITabBarController *MCDSafeEndpointRoot(UIWindow *w,UIViewController *top){
+    if(!w||!top||MCDArmed||MCDKeyboard||MCDSensitiveController(top)||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return nil;
+    UITabBarController *tabs=MCDTabs(top);
+    if(!tabs||tabs.viewIfLoaded.window!=w||!mcd_entry_context_allowed(tabs.viewControllers.count,tabs.selectedIndex))return nil;
+    UIViewController *selected=tabs.selectedViewController;
+    if([selected isKindOfClass:UINavigationController.class]){
+        if(((UINavigationController *)selected).viewControllers.firstObject!=top)return nil;
+    }else if(selected!=top)return nil;
+    return tabs;
+}
 static UITabBarController *MCDEntryContext(UIWindow *w, UIViewController *top) {
     if(!w || !top || MCDArmed || MCDKeyboard || MCDSensitiveController(top) ||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
@@ -1364,8 +1389,13 @@ static UITabBarController *MCDEntryContext(UIWindow *w, UIViewController *top) {
 // MCDPreviewValid. Keep this valid before and after changes to native frames.
 static UIControl *MCDIndependentMine(UIWindow *w, UIViewController *top) {
     UIControl *standalone=MCDStandaloneMineControl(w,top);if(standalone)return standalone;
-    UITabBar *bar=MCDEntryContext(w,top).tabBar;
-    if(!bar)return nil;
+    UITabBarController *entry=MCDEntryContext(w,top)?:MCDSafeEndpointRoot(w,top);
+    UITabBar *bar=entry.tabBar;
+    NSUInteger n=entry.viewControllers.count;
+    if(!bar||bar.items.count!=n||!MCDLive(bar,w)||!bar.userInteractionEnabled||
+       !mcd_entry_context_allowed(n,entry.selectedIndex)||bar.selectedItem!=bar.items[entry.selectedIndex]||
+       entry.viewControllers.firstObject.tabBarItem!=bar.items.firstObject||
+       entry.viewControllers.lastObject.tabBarItem!=bar.items.lastObject)return nil;
     UIView *mine=nil,*home=nil;
     for(UIView *v in bar.subviews){
         if(!mcd_item_class(NSStringFromClass(v.class).UTF8String)||!MCDLive(v,w)||v.userInteractionEnabled)continue;
@@ -1406,7 +1436,7 @@ static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
         if(retries){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDShowMenu(generation,retries-1);});return;}
         MCDMenuPending=NO;return;
     }
-    UITabBarController *tabs=MCDEntryContext(w,top);
+    UITabBarController *tabs=MCDEntryContext(w,top)?:MCDSafeEndpointRoot(w,top);
     BOOL valid=tabs && ((MCDRequestedRecovery && MCDRequestedRecovery==MCDRecoveryButton &&
                          MCDRequestedRecovery.superview==w && MCDLive(MCDRequestedRecovery,w)) ||
                        (MCDRequestedControl && MCDRequestedControl==MCDIndependentMine(w,top)));
@@ -1439,7 +1469,7 @@ static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
 }
 - (void)recover:(UIButton *)button {
     UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
-    if(MCDMenuPending||button!=MCDRecoveryButton||button.superview!=w||!MCDEntryContext(w,top))return;
+    if(MCDMenuPending||button!=MCDRecoveryButton||button.superview!=w||!MCDSafeEndpointRoot(w,top))return;
     MCDRequestedWindow=w;MCDRequestedControl=nil;MCDRequestedRecovery=button;MCDMenuPending=YES;
     NSUInteger generation=++MCDMenuGeneration;
     dispatch_async(dispatch_get_main_queue(),^{MCDShowMenu(generation,8);});
@@ -1447,11 +1477,10 @@ static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
 @end
 static MCDLab12Entry *MCDEntryTarget;
 static void MCDRefreshRecovery(UIWindow *w,UIViewController *top,UIControl *mine){
-    if(MCDStandaloneContext(w,top)){MCDRemoveRecovery();return;}
-    UITabBarController *tabs=MCDEntryContext(w,top);
+    UITabBarController *tabs=MCDSafeEndpointRoot(w,top);
     // An explicit emergency route is present on Mine while the tab
     // experiment is enabled, or any eligible root page without a binding.
-    if(!tabs || !mcd_recovery_needed(mine!=nil,tabs.selectedIndex==tabs.viewControllers.count-1,MCDTwoTabEnabled||MCDGlassEnabled)){
+    if(!tabs || !mcd_recovery_needed(mine!=nil,tabs.selectedIndex==tabs.viewControllers.count-1,MCDTwoTabEnabled||MCDGlassEnabled||MCDStandaloneEnabled)){
         MCDRemoveRecovery(); return;
     }
     if(MCDRecoveryButton.superview!=w){
@@ -1466,14 +1495,17 @@ static void MCDRefreshRecovery(UIWindow *w,UIViewController *top,UIControl *mine
         [MCDRecoveryButton addTarget:MCDEntryTarget action:@selector(recover:) forControlEvents:UIControlEventTouchUpInside];
         [w addSubview:MCDRecoveryButton];
     }
-    CGRect r=MCDRect(tabs.tabBar,w);
-    MCDRecoveryButton.frame=CGRectMake(CGRectGetMaxX(r)-106,CGRectGetMinY(r)-46,96,44);
+    CGRect safe=w.safeAreaLayoutGuide.layoutFrame;
+    CGFloat bottom=CGRectGetMaxY(safe)-56;
+    if(MCDLive(tabs.tabBar,w))bottom=MIN(bottom,CGRectGetMinY(MCDRect(tabs.tabBar,w)));
+    if(MCDStandaloneContext(w,top)&&MCDLive(MCDStandalonePanel,w))bottom=MIN(bottom,CGRectGetMinY(MCDRect(MCDStandalonePanel,w)));
+    MCDRecoveryButton.frame=CGRectMake(CGRectGetMaxX(safe)-106,bottom-46,96,44);
     [w bringSubviewToFront:MCDRecoveryButton];
 }
 static void MCDRefreshBinding(void) {
     // App switcher snapshot retains the current UI; never mutate it inactive.
     if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending || MCDStandaloneApplying)return;
+    if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending)return;
     // Do not detach a live recognizer or move its view during a recognized long press.
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
@@ -1485,22 +1517,30 @@ static void MCDRefreshBinding(void) {
     if(top)MCDBadgeHarvest(w,top);
     if(top && MCDIsMine(top))
         for(UITableView *pending in MCDPendingHeightTables.allObjects)if(MCDInside(pending,top.viewIfLoaded))MCDFlushHeightRestore(pending);
+    if(!top&&!MCDArmed&&!MCDKeyboard&&w&&!UIAccessibilityIsVoiceOverRunning()&&!UIAccessibilityIsSwitchControlRunning()){MCDRemoveRecovery();return;}
     if(MCDArmed||!top||MCDSensitiveController(top)||UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()){
         MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs(); MCDRestoreGlass(); MCDRestoreSkin(); MCDRestoreStandalone();
         MCDDetachMine();MCDRemoveRecovery();return;
     }
-    if(MCDStandalonePanel&&MCDStandaloneSafeRoot(w,top)&&!MCDStandaloneRepair(w,top)){
-        MCDStandaloneFinding=@"SwiftUI 底栏重绑定失败，暂恢复原栏";
+    if(MCDStandalonePanel&&!MCDStandalonePending&&!MCDStandaloneApplying&&MCDStandaloneSafeRoot(w,top)&&!MCDStandaloneRepair(w,top)){
+        MCDStandaloneFailed=YES;MCDStandaloneFinding=@"SwiftUI 底栏重绑定失败，暂恢复原栏";
         MCDRestoreStandalone();
     }
     if(MCDSkinCapturePending)MCDCaptureSkinPending(w,top);
-    BOOL safeRoot=MCDEntryContext(w,top)!=nil;
+    // SwiftUI installation/selection is not a global refresh lock. The
+    // primary modules and emergency settings use the real endpoint root,
+    // independent of the experimental bar geometry or asynchronous host.
+    BOOL safeRoot=MCDEntryContext(w,top)!=nil||MCDSafeEndpointRoot(w,top)!=nil||
+        (MCDStandalonePanel&&MCDStandaloneApplying&&MCDStandaloneSafeRoot(w,top));
     if(!safeRoot){
         MCDModuleContextFinding=@"等待安全的首页/我的根页面";
         MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();MCDRestoreStandalone();
-        MCDDetachMine();MCDRemoveRecovery();return;
+        MCDDetachMine();if(!MCDEntryTarget)MCDEntryTarget=[MCDLab12Entry new];MCDRefreshRecovery(w,top,nil);return;
     }
     BOOL standalone=MCDStandaloneEnabled&&MCDApplyStandalone(w,top);
+    // Initial preparation leaves the native compact bar available; after
+    // committing, keep it untouched while a selection is being rebound.
+    if(MCDStandaloneApplying&&!MCDStandalonePending&&MCDStandalonePanel)standalone=YES;
     if(!standalone){
     if(MCDPreviewRow&&(!MCDTwoTabEnabled||!MCDPreviewValid(w,top))){
         BOOL balanced=MCDTabPreviewBalanced,compact=MCDTabPreviewCompact;

@@ -178,5 +178,17 @@ int main(void) {
     }
     for(size_t n=0;n<=7;n++)for(size_t i=0;i<=7;i++)for(unsigned compact=0;compact<2;compact++)
         assert(mcd_standalone_allowed(n,i,compact)==((n==4||n==5)&&i<n&&(!compact||i==0||i==n-1)));
-    puts("V17 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    MCDTabKind dynamicRow[]={MCD_HOME,MCD_UNKNOWN,MCD_GOLD,MCD_UNKNOWN,MCD_MINE};
+    assert(mcd_native_compact_allowed(dynamicRow,5,0,true,true,true));
+    assert(mcd_native_compact_allowed(dynamicRow,5,4,true,true,true));
+    assert(!mcd_native_compact_allowed(dynamicRow,5,2,true,true,true));
+    assert(!mcd_native_compact_allowed(dynamicRow,5,0,false,true,true));
+    assert(!mcd_native_compact_allowed(dynamicRow,5,0,true,false,true));
+    assert(!mcd_native_compact_allowed(dynamicRow,5,0,true,true,false));
+    dynamicRow[2]=MCD_MINE;assert(!mcd_native_compact_allowed(dynamicRow,5,0,true,true,true));
+    assert(mcd_tab_kind("麦有礼")==MCD_MALL);
+    assert(mcd_native_compact_allowed(offlineRow,4,3,true,true,true));
+    for(size_t a=0;a<=14;a++)for(size_t b=0;b<=14;b++)for(unsigned k=0;k<=14;k++)
+      assert(mcd_compact_progress(a,b,k)==(k<13&&b>a&&b<=13));
+    puts("V19 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

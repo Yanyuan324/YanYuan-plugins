@@ -39,7 +39,7 @@ static void MCDResetAll(void){
 @end
 @implementation MCDLab14Settings
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"麦当劳 UI 实验 18：SwiftUI 底栏";
+    [super viewDidLoad];self.title=@"麦当劳 UI 实验 19：底栏回退与即时收起";
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeSettings)];
     self.tableView.rowHeight=52;
 }
@@ -81,8 +81,8 @@ static void MCDResetAll(void){
     MCDSavePreferences();
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path{
-    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD18"];
-    if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD18"];
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD19"];
+    if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD19"];
     cell.textLabel.textColor=UIColor.labelColor;cell.textLabel.font=[UIFont systemFontOfSize:16];cell.accessoryView=nil;
     cell.selectionStyle=UITableViewCellSelectionStyleNone;cell.accessoryType=UITableViewCellAccessoryNone;
     NSString *title=nil;BOOL on=NO;NSInteger tag=0;
@@ -102,7 +102,7 @@ static void MCDResetAll(void){
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
     }
     cell.textLabel.text=title;
-    if(tag){UISwitch *sw=[UISwitch new];sw.tag=tag;sw.on=on;sw.enabled=(tag!=6||MCDBadgeEligible())&&(!MCDStandaloneEnabled||(tag!=5&&tag!=7));sw.accessibilityLabel=title;[sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=sw;}
+    if(tag){UISwitch *sw=[UISwitch new];sw.tag=tag;sw.on=on;sw.enabled=(tag!=6||MCDBadgeEligible())&&(!MCDStandaloneEnabled||MCDStandaloneFailed||(tag!=5&&tag!=7));sw.accessibilityLabel=title;[sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=sw;}
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path{

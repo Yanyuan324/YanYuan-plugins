@@ -158,7 +158,7 @@ static NSNumber *MCDBadgeObjectIdentity(id object){
     return known;
 }
 static void MCDBadgeRouteRecord(NSUInteger slot,id receiver,id argument){
-    if(!MCDBadgeRouteProbeEnabled||!MCDArmed||![NSThread isMainThread]||
+    if(!MCDBadgeRouteProbeEnabled||!MCDArmed||MCDFinished||![NSThread isMainThread]||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||MCDBadgeEvents.count>=40)return;
     MCDBadgeRouteHook hook=MCDBadgeHooks[slot];
     if(!hook.cls||object_getClass(receiver)!=hook.cls)return;

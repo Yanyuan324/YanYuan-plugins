@@ -1,4 +1,4 @@
-// V17 draft: opt-in, single independent Liquid Glass bar.
+// V19: opt-in, one bounded SwiftUI attempt; original navigation remains available.
 // Display all verified original tabs, or only Home/Mine when simplification is requested.
 // Never replace the controller, data source, delegate, or original items.
 static __weak UITabBarController *MCDStandaloneOwner;
@@ -286,7 +286,7 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
     UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
     UITabBarController *tabs=MCDStandaloneOwner;
     if(!MCDStandaloneEnabled||!MCDStandaloneSafeRoot(w,top)||MCDStandalonePanel.superview!=tabs.viewIfLoaded){
-        MCDRestoreStandalone();return;
+        MCDStandaloneFail(@"SwiftUI 安装期根页面或映射改变，已恢复原栏");return;
     }
     [MCDStandalonePanel layoutIfNeeded];[tabs.view layoutIfNeeded];
     UITabBar *swiftBar=MCDStandaloneSwiftBar();
@@ -295,6 +295,7 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
         MCDStandaloneFail(@"SwiftUI 系统底栏未定位，保留原底栏");return;
     }
     if(@available(iOS 26.0,*)){
+        MCDRestoreTabs();MCDRestoreGlass();
         MCDStandaloneOwnsHidden=YES;[tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
         CGRect safe=[w convertRect:w.safeAreaLayoutGuide.layoutFrame toView:tabs.view];
         if(!MCDStandaloneNativeGone(tabs,w)||CGRectGetMaxY(tabs.contentLayoutGuide.layoutFrame)<CGRectGetMaxY(safe)-4){
@@ -306,7 +307,7 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
         MCDStandaloneOriginalInsets=MCDStandaloneAppliedInsets;
         MCDStandaloneAppliedInsets.bottom+=CGRectGetHeight(frame)+6;
         tabs.additionalSafeAreaInsets=MCDStandaloneAppliedInsets;MCDStandaloneOwnsInsets=YES;
-        MCDStandalonePanel.frame=frame;MCDStandalonePanel.hidden=NO;
+        MCDStandalonePanel.frame=frame;MCDStandalonePanel.alpha=1;MCDStandalonePanel.userInteractionEnabled=YES;MCDStandalonePanel.hidden=NO;
         [tabs.view bringSubviewToFront:MCDStandalonePanel];MCDStandaloneSelection(tabs);
         [tabs.view layoutIfNeeded];MCDStandalonePending=NO;MCDStandaloneApplying=NO;
         MCDStandaloneFinding=[NSString stringWithFormat:@"SwiftUI 原生 TabView · %lu项",(unsigned long)MCDStandaloneIndexes.count];
@@ -317,22 +318,23 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
 }
 static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
     if(!MCDStandaloneEnabled||MCDStandaloneFailed)return NO;
-    if(MCDStandaloneApplying||MCDStandalonePending)return MCDStandalonePanel!=nil;
+    if(MCDStandalonePending)return NO;
+    if(MCDStandaloneApplying)return MCDStandalonePanel!=nil;
     if(@available(iOS 26.0,*)){
         if(MCDStandalonePanel){
-            if(!MCDStandaloneRepair(w,top)){MCDStandaloneFinding=@"SwiftUI 容器、映射或安全区变化，回退原栏";MCDRestoreStandalone();return NO;}
+            if(!MCDStandaloneRepair(w,top)){MCDStandaloneFail(@"SwiftUI 容器、映射或安全区变化，回退原栏");return NO;}
             return YES;
         }
         if(MCDStandaloneOwnsHidden)return NO;
         UITabBarController *tabs=MCDEntryContext(w,top);
         if(!tabs||tabs.isTabBarHidden)return NO;
         if(!MCDStandaloneShownEnabled(tabs)||!MCDStandaloneDelegateSupported(tabs)){
-            MCDStandaloneFinding=@"原生入口未启用或选择代理不兼容";return NO;
+            MCDStandaloneFailed=YES;MCDStandaloneFinding=@"原生入口或选择代理不兼容，保留原栏";return NO;
         }
-        MCDRestoreTabs();MCDRestoreGlass();
+        // Do not dismantle a working native compact bar on every failed trial.
         NSArray<NSString *> *titles=MCDStandaloneInitial(w,top,tabs);
-        if(!titles){MCDStandaloneFinding=@"等待原生标签和命中映射";return NO;}
-        CGRect f=MCDStandaloneFrame(w,tabs.view);if(CGRectIsEmpty(f))return NO;
+        if(!titles){MCDStandaloneFailed=YES;MCDStandaloneFinding=@"原生标签或命中映射未通过，已回退原栏";return NO;}
+        CGRect f=MCDStandaloneFrame(w,tabs.view);if(CGRectIsEmpty(f)){MCDStandaloneFailed=YES;MCDStandaloneFinding=@"底栏空间不足，已回退";return NO;}
         MCDStandaloneOwner=tabs;MCDStandaloneControllers=[tabs.viewControllers copy];MCDStandaloneItems=[tabs.tabBar.items copy];
         MCDStandaloneTwoMode=MCDTwoTabEnabled;MCDStandaloneTitles=[titles copy];
         NSMutableArray *indexes=[NSMutableArray array],*symbols=[NSMutableArray array];
@@ -348,13 +350,16 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
             MCDStandaloneFail(@"SwiftUI 承载控制器验证失败");return NO;
         }
         MCDStandaloneHost=(UIViewController<MCDSwiftNativeTabsBridge> *)host;
-        MCDStandalonePanel=(UIControl *)host.view;MCDStandalonePanel.frame=f;MCDStandalonePanel.hidden=YES;
+        MCDStandalonePanel=(UIControl *)host.view;MCDStandalonePanel.frame=f;
+        // Prepare without hiding the SwiftUI hierarchy (hidden hosts may not
+        // build their native bar). Alpha disables hits while preserving layout.
+        MCDStandalonePanel.alpha=0.01;MCDStandalonePanel.userInteractionEnabled=NO;
         MCDStandalonePending=YES;MCDStandaloneApplying=YES;
         [tabs addChildViewController:host];[tabs.view addSubview:host.view];[host didMoveToParentViewController:tabs];[host.view layoutIfNeeded];
-        MCDStandaloneFinding=@"正在安装 SwiftUI 原生 TabView";
+        MCDStandaloneFinding=@"正在安装 SwiftUI 原生 TabView（原栏仍可用）";
         NSUInteger g=++MCDStandaloneGeneration;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneFinishInstall(g,8);});
-        return YES;
+        return NO;
     }
     MCDStandaloneFinding=@"系统不支持 SwiftUI 原生玻璃";return NO;
 }
