@@ -176,5 +176,7 @@ int main(void) {
         assert(mcd_standalone_target(n,false)==((n==4||n==5)?0:n));
         assert(mcd_standalone_target(n,true)==((n==4||n==5)?n-1:n));
     }
+    for(size_t n=0;n<=7;n++)for(size_t i=0;i<=7;i++)for(unsigned compact=0;compact<2;compact++)
+        assert(mcd_standalone_allowed(n,i,compact)==((n==4||n==5)&&i<n&&(!compact||i==0||i==n-1)));
     puts("V17 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

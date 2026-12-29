@@ -62,7 +62,7 @@ static void MCDResetAll(void){
     if(tag==1){MCDShortcutsEnabled=on;if(!on)MCDRestoreShortcuts();}
     else if(tag==2){MCDMarketingEnabled=on;if(!on&&MCDMarketingApplied){MCDVisualRestore(MCDMarketingContent);MCDMarketingApplied=NO;}}
     else if(tag==3){MCDYellowEnabled=on;if(!on&&MCDYellowApplied){MCDVisualRestore(MCDYellowContent);MCDYellowApplied=NO;}}
-    else if(tag==4){MCDTwoTabEnabled=on;if(!on){MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";MCDRestoreTabs();MCDTabFinding=@"未开启";}[self.tableView reloadData];}
+    else if(tag==4){if(MCDStandaloneEnabled){MCDRestoreStandalone();MCDStandaloneFailed=NO;MCDStandaloneFinding=@"等待重新排列";}MCDTwoTabEnabled=on;if(!on){MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";MCDRestoreTabs();MCDTabFinding=@"未开启";}[self.tableView reloadData];}
     else if(tag==5){MCDTabBalanceEnabled=on;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";if(on)MCDTwoTabEnabled=YES;MCDRestoreTabs();[self.tableView reloadData];}
     else if(tag==6){MCDBadgeShowcaseEnabled=on&&MCDBadgeEligible();if(!MCDBadgeShowcaseEnabled)MCDRestoreBadgePreview();else MCDLoadBadgeCache();control.on=MCDBadgeShowcaseEnabled;}
     else if(tag==7){MCDGlassEnabled=on;if(!on){MCDRestoreGlass();MCDGlassFinding=@"未开启";}}
@@ -90,7 +90,7 @@ static void MCDResetAll(void){
         title=@[@"甜品站等五项快捷入口",@"整块营销／餐厅区域",@"底部黄色点餐条",@"使用已保存默认首页皮肤"][path.row];
         tag=path.row==3?8:path.row+1;on=path.row==0?MCDShortcutsEnabled:path.row==1?MCDMarketingEnabled:path.row==2?MCDYellowEnabled:MCDSkinEnabled;
     }else if(path.section==1){
-        title=@[@"底栏隐藏中间三项",@"首页和我的均分（实验）",@"液态玻璃替换原底栏（实验）",@"独立玻璃底栏（首页/我的）"][path.row];
+        title=@[@"底栏隐藏中间三项",@"首页和我的均分（实验）",@"液态玻璃替换原底栏（实验）",@"独立液态玻璃底栏"][path.row];
         tag=path.row==3?9:path.row==2?7:4+path.row;on=path.row==0?MCDTwoTabEnabled:path.row==1?MCDTabBalanceEnabled:path.row==2?MCDGlassEnabled:MCDStandaloneEnabled;
     }else if(path.section==2){
         if(path.row==0){title=@"顶部优惠活动";on=[MCDMyEnabled containsIndex:17];tag=117;}
@@ -102,7 +102,7 @@ static void MCDResetAll(void){
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
     }
     cell.textLabel.text=title;
-    if(tag){UISwitch *sw=[UISwitch new];sw.tag=tag;sw.on=on;sw.enabled=(tag!=6||MCDBadgeEligible())&&(!MCDStandaloneEnabled||(tag!=4&&tag!=5&&tag!=7));sw.accessibilityLabel=title;[sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=sw;}
+    if(tag){UISwitch *sw=[UISwitch new];sw.tag=tag;sw.on=on;sw.enabled=(tag!=6||MCDBadgeEligible())&&(!MCDStandaloneEnabled||(tag!=5&&tag!=7));sw.accessibilityLabel=title;[sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=sw;}
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path{

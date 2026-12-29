@@ -162,4 +162,7 @@ static inline MCDBalanceMode mcd_balance_fallback(MCDBalanceMode mode) {
 static inline size_t mcd_standalone_target(size_t count,bool mine){
     return (count==4||count==5)?(mine?count-1:0):count;
 }
+static inline bool mcd_standalone_allowed(size_t count,size_t index,bool compact){
+    return (count==4||count==5)&&index<count&&(!compact||index==0||index==count-1);
+}
 #endif

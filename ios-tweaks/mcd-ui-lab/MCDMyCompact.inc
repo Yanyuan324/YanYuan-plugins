@@ -154,8 +154,16 @@ static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyVisibleMapping(UIWindow *w,U
     NSArray *sig=MCDTableSignature(table);if(!sig)return nil;
     NSDictionary *observed=MCDMyObservedList(w,table,sig);
     if(observed.count==12)MCDMySaveListMapping(table,observed,sig);
+    // Persisted positions are hints, never authority to collapse an unseen
+    // row. Same-count reorder can leave visible anchors unchanged. Only
+    // merge paths whose exact labels and geometry were observed now; the
+    // live scoped proxy retains prior confirmed paths while structurally valid.
     NSDictionary *cached=MCDMyRestoreListMapping(table,sig,observed);
-    NSMutableDictionary *map=[(cached?:observed) mutableCopy]?:[NSMutableDictionary dictionary];
+    NSMutableDictionary *map=[NSMutableDictionary dictionary];
+    for(NSIndexPath *path in observed){
+        NSNumber *kind=observed[path];
+        if(!cached||[cached[path] isEqual:kind])map[path]=kind;
+    }
     NSIndexPath *coupon=nil;BOOL ambiguous=NO;
     for(UITableViewCell *cell in table.visibleCells)if(MCDMyCouponShape(w,cell)){
         NSIndexPath *path=[table indexPathForCell:cell];if(!path)continue;
