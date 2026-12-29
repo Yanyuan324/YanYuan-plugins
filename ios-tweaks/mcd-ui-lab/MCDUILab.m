@@ -79,20 +79,23 @@ static BOOL MCDVisibleLabel(UIView *v, UIWindow *w) {
     }
     return NO;
 }
-static void MCDHomeMarkers(UIView *v, UIWindow *w, unsigned *mask, NSUInteger *budget, NSUInteger depth, BOOL sample) {
+static void MCDHomeMarkers(UIView *v, UIWindow *w, unsigned *mask, NSUInteger *budget, NSUInteger depth, BOOL sample, NSMutableArray<UIView *> *anchors) {
     if (!v || !*budget || depth>24 || *mask==3 || !MCDLive(v,w)) return;
     --*budget;
     NSString *s=MCDTitle(v);
     unsigned flag=[s isEqualToString:@"麦乐送"]?1:([s isEqualToString:@"到店取餐"]?2:0);
     if (flag) {
         CGRect r=MCDRect(v,w);
-        if (CGRectGetMidY(r)<CGRectGetMinY(w.bounds)+CGRectGetHeight(w.bounds)*0.7 && CGRectIntersectsRect(r,w.bounds) && (!sample || MCDVisibleLabel(v,w))) *mask|=flag;
+        if (CGRectGetMidY(r)<CGRectGetMinY(w.bounds)+CGRectGetHeight(w.bounds)*0.7 && CGRectIntersectsRect(r,w.bounds) && (!sample || MCDVisibleLabel(v,w))) {
+            if (!(*mask & flag)) [anchors addObject:v];
+            *mask|=flag;
+        }
     }
-    for (UIView *child in v.subviews) MCDHomeMarkers(child,w,mask,budget,depth+1,sample);
+    for (UIView *child in v.subviews) MCDHomeMarkers(child,w,mask,budget,depth+1,sample,anchors);
 }
 static BOOL MCDHomeState(UIWindow *w, BOOL sample) {
     unsigned mask=0; NSUInteger budget=6000;
-    MCDHomeMarkers(w,w,&mask,&budget,0,sample);
+    MCDHomeMarkers(w,w,&mask,&budget,0,sample,nil);
     return mask==3;
 }
 static BOOL MCDAtHome(UIWindow *w) { return MCDHomeState(w,YES); }
@@ -223,78 +226,250 @@ static BOOL MCDSameItems(NSArray *before, NSArray *after) {
 static void MCDStopped(UIWindow *w, UIViewController *original, NSString *reason) {
     // Never follow the user to another page or retry a failure notice.
     if (!original || MCDActiveWindow()!=w || MCDPresenter(w)!=original) return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 5：已停止"
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 6：已停止"
         message:reason preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
     [original presentViewController:a animated:YES completion:nil];
 }
-// A modal preview prevents a blank, still tappable area. Do not remap any touch.
-static void MCDPreview(UIWindow *w, UIViewController *top, NSArray<UIView *> *row) {
+// Only this temporary opaque sibling swallows touches. Nothing is added to
+// the bar, the app's recognizers or the existing responder implementations.
+@interface MCDLab6Shield : UIView
+@end
+@implementation MCDLab6Shield
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+@end
+
+static NSUInteger MCDGestures(UIView *v) {
+    NSUInteger count=0;
+    for (UIGestureRecognizer *g in v.gestureRecognizers) if (g.enabled) ++count;
+    return count;
+}
+static NSUInteger MCDSharedGestures(UIView *bar) {
+    NSUInteger n=0;
+    for (UIView *p=bar.superview;p;p=p.superview) n+=MCDGestures(p);
+    return n;
+}
+static BOOL MCDAssistive(void) {
+    return UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning();
+}
+static CGRect MCDBand(NSArray<UIView *> *row, UIWindow *w) {
+    NSUInteger n=row.count;
+    if (n!=4 && n!=5) return CGRectNull;
     UIView *bar=row.firstObject.superview;
-    UIViewController *root=w.rootViewController;
-    NSMutableArray<UIView *> *masks=[NSMutableArray array];
-    __block BOOL finished=NO;
-    __block id inactive=nil;
-    void (^restore)(void)=^{
-        if (finished) return;
-        finished=YES;
-        if (inactive) { [NSNotificationCenter.defaultCenter removeObserver:inactive]; inactive=nil; }
-        for (NSUInteger i=0;i<masks.count;i++) {
-            UIView *v=row[i+1];
-            if (v.maskView==masks[i]) v.maskView=nil;
+    CGRect b=MCDRect(bar,w);
+    CGFloat x=CGRectGetMinX(b),width=CGRectGetWidth(b);
+    CGFloat l=CGRectGetMaxX(MCDRect(row.firstObject,w)),r=CGRectGetMinX(MCDRect(row.lastObject,w));
+    if (!mcd_cover_band(n,width,l-x,r-x) ||
+        fabs(l-CGRectGetMinX(MCDRect(row[1],w)))>0.01 ||
+        fabs(r-CGRectGetMaxX(MCDRect(row[n-2],w)))>0.01 ||
+        !CGAffineTransformIsIdentity(bar.transform) || !CGRectContainsRect(w.bounds,b)) return CGRectNull;
+    return CGRectMake(l,CGRectGetMinY(b),r-l,CGRectGetHeight(b));
+}
+// A hit test reads ownership only. No event is sent. Preserve outer object
+// identity at nine points on each side and test the entire height in the middle.
+static BOOL MCDSamples(UIWindow *w, NSArray<UIView *> *row, UIView *cover,
+                       NSMutableArray<UIView *> *edges, NSMutableString *info, BOOL *blocked) {
+    UIView *bar=row.firstObject.superview;
+    CGRect b=MCDRect(bar,w);
+    NSUInteger cursor=0;
+    if (blocked) *blocked=(cover!=nil);
+    BOOL ok=YES;
+    for (NSUInteger i=0;i<row.count;i++) {
+        CGRect r=MCDRect(row[i],w);
+        BOOL middle=mcd_middle(row.count,i);
+        CGFloat xs[]={CGRectGetMinX(r)+1,CGRectGetMidX(r),CGRectGetMaxX(r)-1};
+        CGFloat ys[]={CGRectGetMinY(b)+1,CGRectGetMidY(r),CGRectGetMaxY(r)-1,CGRectGetMaxY(b)-1};
+        unsigned own=0,shared=0,other=0,outside=0;
+        for (unsigned x=0;x<3;x++) for (unsigned y=0;y<(middle?4u:3u);y++) {
+            UIView *hit=[w hitTest:CGPointMake(xs[x],ys[y]) withEvent:nil];
+            if (middle && cover) { if (hit!=cover && blocked) *blocked=NO; continue; }
+            if (hit==bar) ++shared;
+            else if (MCDInside(hit,row[i])) ++own;
+            else if (MCDInside(hit,bar)) ++other;
+            else { ++outside; ok=NO; }
+            for (UIView *v in row) if (v!=row[i] && MCDInside(hit,v)) ok=NO;
+            if (!middle) {
+                if (!cover && hit) [edges addObject:hit];
+                if (cover && (cursor>=edges.count || hit!=edges[cursor])) ok=NO;
+                ++cursor;
+            }
         }
+        if (!cover) [info appendFormat:@"\n槽%lu 本项%u 栏%u 栏内其他%u 栏外%u",
+            (unsigned long)(i+1),own,shared,other,outside];
+    }
+    return ok && cursor==18 && edges.count==18;
+}
+static BOOL MCDSessionAllowed(UIWindow *w, NSArray<UIView *> *row,
+                              NSMutableArray<UIView *> *edges, NSMutableString *info) {
+    UIView *bar=row.firstObject.superview;
+    NSUInteger shared=MCDSharedGestures(bar);
+    BOOL assistive=MCDAssistive(), band=!CGRectIsNull(MCDBand(row,w));
+    BOOL samples=MCDSamples(w,row,nil,edges,info,NULL);
+    CGRect b=MCDRect(bar,w);
+    for (NSUInteger i=0;info && i<2;i++) {
+        CGPoint p=CGPointMake(CGRectGetMinX(b)+mcd_preview_center(CGRectGetWidth(b),i!=0),
+                              CGRectGetMidY(MCDRect(row.firstObject,w)));
+        UIView *hit=[w hitTest:p withEvent:nil];
+        UIView *end=i?row.lastObject:row.firstObject;
+        NSString *owner=hit==bar?@"栏":MCDInside(hit,end)?@"对应端点":MCDInside(hit,bar)?@"栏内其他":@"栏外";
+        [info appendFormat:@"\n%@位置命中%@",i?@"3/4":@"1/4",owner];
+    }
+    [info appendFormat:@"\n栏手势%lu，共同上层%lu（含窗口%lu）。边界%@，采样%@。",
+        (unsigned long)MCDGestures(bar),(unsigned long)shared,(unsigned long)MCDGestures(w),
+        band?@"符合":@"异常",samples?@"符合":@"异常"];
+    return band && samples && !shared && !assistive;
+}
+static BOOL MCDAnchorsLive(NSArray<UIView *> *anchors, UIWindow *w) {
+    if (anchors.count!=2) return NO;
+    unsigned mask=0;
+    for (UIView *v in anchors) {
+        if (!MCDVisibleLabel(v,w) || CGRectGetMidY(MCDRect(v,w))>=CGRectGetMinY(w.bounds)+CGRectGetHeight(w.bounds)*0.7) return NO;
+        NSString *s=MCDTitle(v);
+        if ([s isEqualToString:@"麦乐送"]) mask|=1;
+        if ([s isEqualToString:@"到店取餐"]) mask|=2;
+    }
+    return mask==3;
+}
+static BOOL MCDStillBound(UIWindow *w, UITabBar *bar, NSArray<UIView *> *row) {
+    if (!MCDLive(bar,w) || !bar.userInteractionEnabled) return NO;
+    NSUInteger seen=0;
+    for (UIView *v in bar.subviews) {
+        NSString *cls=NSStringFromClass(v.class);
+        if ([cls hasSuffix:@".MCDTabItemView"]) return NO;
+        if (mcd_item_class(cls.UTF8String)) ++seen;
+    }
+    if (seen!=row.count || (seen!=4 && seen!=5)) return NO;
+    MCDTabKind kinds[5]={0};
+    CGRect b=MCDRect(bar,w);
+    for (NSUInteger i=0;i<row.count;i++) {
+        UIView *v=row[i];
+        if (v.superview!=bar || !MCDLive(v,w)) return NO;
+        CGRect f=MCDRect(v,w);
+        if (!mcd_slot(row.count,i,CGRectGetWidth(b),CGRectGetMinX(f)-CGRectGetMinX(b),
+                      CGRectGetMinY(f)-CGRectGetMinY(b),CGRectGetWidth(f),CGRectGetHeight(f))) return NO;
+        kinds[i]=MCDItemLabel(v,w);
+    }
+    UITabBarItem *selected=bar.selectedItem;
+    return mcd_at_home_row(kinds,row.count,selected!=nil,
+        selected && bar.items.count?[bar.items indexOfObjectIdenticalTo:selected]:NSNotFound);
+}
+static void MCDSession(UIWindow *w, UIViewController *top, NSArray<UIView *> *row) {
+    UITabBar *bar=(UITabBar *)row.firstObject.superview;
+    UIView *parent=bar.superview;
+    UIViewController *root=w.rootViewController;
+    NSMutableArray<UIView *> *edges=[NSMutableArray array], *anchors=[NSMutableArray array];
+    unsigned mask=0; NSUInteger budget=6000;
+    MCDHomeMarkers(w,w,&mask,&budget,0,YES,anchors);
+    if (!MCDAnchorsLive(anchors,w) || !MCDSessionAllowed(w,row,edges,nil)) {
+        MCDStopped(w,top,@"触摸归属或首页标记不稳定，未遮挡底栏。"); return;
+    }
+    CGRect band=MCDBand(row,w);
+    MCDLab6Shield *cover=[[MCDLab6Shield alloc] initWithFrame:[parent convertRect:band fromView:w]];
+    cover.backgroundColor=UIColor.systemBackgroundColor;
+    cover.opaque=YES;
+    cover.isAccessibilityElement=NO;
+    [parent insertSubview:cover aboveSubview:bar];
+    __block BOOL ended=NO;
+    __block id inactive=nil;
+    void (^stop)(void)=^{
+        if (ended) return;
+        ended=YES;
+        [cover removeFromSuperview];
+        if (inactive) { [NSNotificationCenter.defaultCenter removeObserver:inactive]; inactive=nil; }
     };
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 5：仅预览"
-        message:@"请观察底栏两端。中间项最多遮住 12 秒，未重排。关闭即恢复原状。"
+    BOOL (^valid)(void)=^BOOL{
+        if (ended || MCDActiveWindow()!=w || w.rootViewController!=root || MCDPresenter(w)!=top ||
+            cover.superview!=parent || bar.superview!=parent || !MCDLive(cover,w) ||
+            !CGRectEqualToRect(MCDRect(cover,w),band)) return NO;
+        BOOL bound=MCDStillBound(w,bar,row) && CGRectEqualToRect(MCDBand(row,w),band);
+        BOOL blocked=NO;
+        BOOL sampled=bound && MCDSamples(w,row,cover,edges,nil,&blocked);
+        return mcd_session_ok(MCDAnchorsLive(anchors,w),bound,MCDSharedGestures(bar)>0,
+                              MCDAssistive(),sampled,blocked);
+    };
+    if (!valid()) {
+        stop();
+        MCDStopped(w,top,@"中间遮挡或两端复核失败，已恢复。"); return;
+    }
+    inactive=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){ stop(); }];
+    NSTimer *timer=[NSTimer timerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *t){
+        if (!valid()) { [t invalidate]; stop(); }
+    }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+}
+
+// A separate, non-navigable mock-up using only two in-memory UIKit views.
+// The underlying bar, its items, masks, frames and handlers are never changed.
+static void MCDPreview(UIWindow *w, UIViewController *top, NSArray<UIView *> *row) {
+    UITabBar *bar=(UITabBar *)row.firstObject.superview;
+    UIView *parent=bar.superview;
+    UIViewController *root=w.rootViewController;
+    __block MCDLab6Shield *mock=nil;
+    __block id inactive=nil;
+    __block BOOL done=NO;
+    void (^stop)(void)=^{
+        if (done) return;
+        done=YES;
+        [mock removeFromSuperview]; mock=nil;
+        if (inactive) { [NSNotificationCenter.defaultCenter removeObserver:inactive]; inactive=nil; }
+    };
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 6：均分预览"
+        message:@"仅看布局，不可点击。关闭或约 12 秒后恢复原状。"
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"恢复并关闭" style:UIAlertActionStyleCancel
-        handler:^(__unused UIAlertAction *act){ restore(); }]];
+        handler:^(__unused UIAlertAction *act){ stop(); }]];
     __weak UIAlertController *weakAlert=alert;
     [top presentViewController:alert animated:YES completion:^{
         UIAlertController *shown=weakAlert;
-        if (finished || !shown.presentingViewController || shown.viewIfLoaded.window!=w ||
+        if (done || !shown.presentingViewController || shown.viewIfLoaded.window!=w ||
             MCDActiveWindow()!=w || w.rootViewController!=root || top.viewIfLoaded.window!=w ||
-            bar!=row.firstObject.superview || !MCDSameItems(row,MCDVerifiedRow(w,NO,nil)) ||
-            !MCDHomeState(w,NO)) {
-            restore();
-            shown.message=@"页面或底栏已变化，未应用预览。";
-            return;
+            parent!=bar.superview || bar!=row.firstObject.superview ||
+            !MCDSameItems(row,MCDVerifiedRow(w,NO,nil)) || !MCDHomeState(w,NO)) {
+            stop(); shown.message=@"页面或底栏已变化，未应用预览。"; return;
         }
-        for (NSUInteger i=1;i+1<row.count;i++) {
-            UIView *v=row[i];
-            if (!mcd_middle(row.count,i) || v.maskView || v.layer.mask) {
-                restore(); shown.message=@"已有遮罩，已停止预览。"; return;
+        CGRect b=MCDRect(bar,w);
+        mock=[[MCDLab6Shield alloc] initWithFrame:[parent convertRect:b fromView:w]];
+        mock.backgroundColor=UIColor.systemBackgroundColor;
+        mock.opaque=YES;
+        mock.accessibilityElementsHidden=YES;
+        for (NSUInteger i=0;i<2;i++) {
+            UIView *source=i?row.lastObject:row.firstObject;
+            CGRect r=MCDRect(source,w);
+            CGFloat x=mcd_preview_center(CGRectGetWidth(b),i!=0);
+            CGPoint q=CGPointMake(CGRectGetMinX(b)+x,CGRectGetMidY(r));
+            UIView *hit=[w hitTest:q withEvent:nil];
+            if (!hit || MCDInside(hit,bar) || MCDInside(hit,parent)) {
+                stop(); shown.message=@"未确认弹窗隔离，已取消预览。"; return;
             }
-            UIView *mask=[[UIView alloc] initWithFrame:v.bounds];
-            mask.backgroundColor=UIColor.clearColor;
-            mask.opaque=NO;
-            [masks addObject:mask];
-            v.maskView=mask;
-            if (v.maskView!=mask) {
-                restore(); shown.message=@"未能确认遮罩，已停止预览。"; return;
+            UIView *visual=[source snapshotViewAfterScreenUpdates:NO];
+            if (!visual || visual==source || visual.superview) {
+                stop(); shown.message=@"未取得端点视图，已取消预览。"; return;
             }
+            visual.center=CGPointMake(x,CGRectGetMidY(r)-CGRectGetMinY(b));
+            visual.userInteractionEnabled=NO;
+            [mock addSubview:visual];
         }
+        [parent insertSubview:mock aboveSubview:bar];
         inactive=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
-            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){ restore(); }];
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){ stop(); }];
         NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+12.0;
-        [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer){
-            if (finished) { [timer invalidate]; return; }
+        NSTimer *timer=[NSTimer timerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *t){
             UIAlertController *current=weakAlert;
-            BOOL valid=current.presentingViewController && !current.isBeingDismissed &&
-                current.viewIfLoaded.window==w && MCDActiveWindow()==w &&
-                w.rootViewController==root && top.viewIfLoaded.window==w && MCDLive(bar,w);
-            for (NSUInteger i=0;valid && i<row.count;i++) {
-                UIView *v=row[i];
-                valid=v.superview==bar && MCDLive(v,w);
-                if (valid && mcd_middle(row.count,i)) valid=v.maskView==masks[i-1];
-            }
-            if (!valid || NSProcessInfo.processInfo.systemUptime>=deadline) {
-                [timer invalidate];
-                restore();
+            if (done || !current.presentingViewController || current.isBeingDismissed ||
+                current.viewIfLoaded.window!=w || MCDActiveWindow()!=w ||
+                w.rootViewController!=root || top.viewIfLoaded.window!=w || bar.superview!=parent ||
+                mock.superview!=parent || !CGRectEqualToRect(MCDRect(bar,w),b) ||
+                !MCDStillBound(w,bar,row) || NSProcessInfo.processInfo.systemUptime>=deadline) {
+                [t invalidate]; stop();
                 if (current.presentingViewController && !current.isBeingDismissed)
-                    current.message=@"预览已结束，实验遮罩已撤销。";
+                    current.message=@"均分预览已结束。";
             }
         }];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
     }];
 }
 static void MCDScan(UIWindow *expected, NSUInteger retries) {
@@ -305,31 +480,36 @@ static void MCDScan(UIWindow *expected, NSUInteger retries) {
         return;
     }
     BOOL home=MCDAtHome(w);
-    NSMutableString *report=[NSMutableString stringWithFormat:@"UI实验5：首页标记%@。",home?@"有":@"未确认"];
+    NSMutableString *report=[NSMutableString stringWithFormat:@"UI实验6：首页标记%@。",home?@"有":@"未确认"];
     NSArray<UIView *> *row=MCDVerifiedRow(w,YES,report);
-    NSString *diagnostic=[report copy];
     UIViewController *originalRoot=w.rootViewController;
     UIView *bar=row.firstObject.superview;
     BOOL ready=home && row!=nil;
-    NSString *message=ready?[NSString stringWithFormat:
-        @"识别到 %lu 项。只在预览提示框内遮住中间 %lu 项，保留两端原位。不更改点击逻辑，关闭即恢复。",
-        (unsigned long)row.count,(unsigned long)(row.count-2)] :
+    BOOL allowed=ready && MCDSessionAllowed(w,row,[NSMutableArray array],report);
+    NSString *diagnostic=[report copy];
+    NSString *message=ready?(allowed ?
+        @"原位模式保留首页和我的，中央不响应普通触摸。离开首页或切到后台恢复。均分仅为限时预览。" :
+        @"当前触摸条件未通过，原位模式已停用。可以查看均分预览或复制诊断。") :
         (home?@"底栏结构或触达检查未通过，未修改。可复制诊断。":@"请停在首页顶部，确认麦乐送与到店取餐可见后重新扫描。");
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:ready?@"麦当劳 UI 实验 5：已识别":@"麦当劳 UI 实验 5：诊断"
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:ready?@"麦当劳 UI 实验 6：已识别":@"麦当劳 UI 实验 6：诊断"
         message:message preferredStyle:UIAlertControllerStyleAlert];
     if (ready) {
-        [a addAction:[UIAlertAction actionWithTitle:@"确认在首页，预览 12 秒" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
+        void (^apply)(BOOL)=^(BOOL session){
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.65*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
                 if (MCDActiveWindow()!=w || MCDPresenter(w)!=top || w.rootViewController!=originalRoot) return;
                 NSArray<UIView *> *live=MCDVerifiedRow(w,YES,nil);
                 if (!mcd_target_unchanged(row.count,live.count,MCDSameItems(row,live),
                                           bar==live.firstObject.superview,MCDAtHome(w))) {
-                    MCDStopped(w,top,@"首页、底栏或命中位置已变化，未应用预览。");
-                    return;
+                    MCDStopped(w,top,@"首页、底栏或命中位置已变化，未修改。"); return;
                 }
-                MCDPreview(w,top,live);
+                if (session) MCDSession(w,top,live);
+                else MCDPreview(w,top,live);
             });
-        }]];
+        };
+        if (allowed) [a addAction:[UIAlertAction actionWithTitle:@"本次首页原位精简" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *act){ apply(YES); }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"均分视觉预览（12 秒）" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *act){ apply(NO); }]];
     } else {
         [a addAction:[UIAlertAction actionWithTitle:@"5 秒后重新扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(w,5); }]];
     }
@@ -351,8 +531,8 @@ static void MCDReady(void) {
                     pending.viewIfLoaded.window)) return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
     if (!top) return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 5：注入成功"
-        message:@"停在首页顶部，等页面加载完成。扫描不改界面，确认后可限时预览。"
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 6：注入成功"
+        message:@"停在首页顶部，等页面加载完成。扫描不改界面，可选择原位精简或均分预览。"
         preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"5 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ mcd_prompt_visible(&MCDPrompt,true); MCDAfterScan(w,5); }]];
     [a addAction:[UIAlertAction actionWithTitle:@"15 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ mcd_prompt_visible(&MCDPrompt,true); MCDAfterScan(w,15); }]];

@@ -62,4 +62,19 @@ static inline bool mcd_target_unchanged(size_t count, size_t current,
                                         bool sameItems, bool matches, bool home) {
     return (count == 4 || count == 5) && current == count && sameItems && matches && home;
 }
+
+// Require the two preserved outer boundaries to coincide with the actual
+// middle items. Never extend a cover into the first or last slot.
+static inline bool mcd_cover_band(size_t n, double width, double left, double right) {
+    return (n==4 || n==5) && isfinite(width) && width>=200 &&
+           isfinite(left) && isfinite(right) && left>0 && right>left && right<width &&
+           fabs(left-width/n)<=0.5 && fabs(right-(width-width/n))<=0.5;
+}
+static inline double mcd_preview_center(double width, bool mine) {
+    return width*(mine ? 0.75 : 0.25);
+}
+static inline bool mcd_session_ok(bool home, bool row, bool sharedGesture,
+                                  bool assistive, bool edges, bool center) {
+    return home && row && !sharedGesture && !assistive && edges && center;
+}
 #endif

@@ -93,5 +93,32 @@ int main(void) {
         }
     }
     assert(valid==2 && ordered==53136);
-    puts("V5: 23 baseline checks, prompt, 392 rechecks, geometry, class, 9072 unselected and 53136 selected cases passed");
+    assert(mcd_cover_band(5,440,88,352));
+    assert(mcd_cover_band(4,440,110,330));
+    assert(!mcd_cover_band(3,440,88,352));
+    assert(!mcd_cover_band(5,440,87,352));
+    assert(!mcd_cover_band(5,440,88,353));
+    assert(!mcd_cover_band(5,NAN,88,352));
+    assert(!mcd_cover_band(5,440,NAN,352));
+    assert(!mcd_cover_band(5,440,350,90));
+    assert(mcd_preview_center(440,false)==110 && mcd_preview_center(440,true)==330);
+    unsigned states=0;
+    for (unsigned bits=0;bits<64;bits++) {
+        bool gate=mcd_session_ok(bits&1,bits&2,bits&4,bits&8,bits&16,bits&32);
+        assert(gate==(bits==51)); states+=gate;
+    }
+    assert(states==1);
+    unsigned checks=0;
+    for (unsigned width=320;width<=480;width++) for (unsigned n=4;n<=5;n++) {
+        double cell=(double)width/n, left=cell, right=width-cell;
+        assert(mcd_cover_band(n,width,left,right));
+        for (unsigned x=0;x<width;x++) {
+            double mid=x+0.5;
+            unsigned i=(unsigned)(mid*n/width);
+            assert((mid>=left && mid<right)==mcd_middle(n,i));
+            ++checks;
+        }
+    }
+    assert(checks==128800);
+    puts("V6: legacy 23 / 392 / 9072 / 53136, 64 session states, 128800 band samples passed");
 }
