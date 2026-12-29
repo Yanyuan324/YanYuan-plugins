@@ -1,11 +1,13 @@
 // User explicitly saves the currently displayed default app assets while
 // offline. Only image objects on the two ordering cards and verified hero
 // background; no screenshots, network rules, or changes to ordering actions.
-static BOOL MCDSkinEnabled=NO,MCDSkinCapturePending=NO;
+static BOOL MCDSkinEnabled=NO,MCDSkinCapturePending=NO,MCDSkinCaptureReady=NO;
 static NSString *MCDSkinFinding=@"无网默认首页保存后可启用";
 static CFAbsoluteTime MCDSkinNextSaveAttempt=0;
 static NSArray *MCDSkinImages;
 static NSMapTable<UIImageView *,id> *MCDSkinOriginals,*MCDSkinReplacements;
+static __weak UIImageView *MCDSkinHeader;
+static CGRect MCDSkinOriginalHeaderFrame,MCDSkinAppliedHeaderFrame;
 static NSURL *MCDSkinURL(void){
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     return [base URLByAppendingPathComponent:@"MCDUILab-default-home-skin.plist"];
@@ -24,27 +26,10 @@ static void MCDLoadSkin(void){
     if(images[0]==NSNull.null||images[1]==NSNull.null)return;
     MCDSkinImages=[images copy];MCDSkinFinding=@"默认皮肤已保存在本机";
 }
-// The user-selected default hero has specific original subtitles. Do not
-// assume that a four-tab layout proves offline mode (or vice versa).
-static void MCDSkinDefaultTags(UIView *v,UIWindow *w,unsigned *mask,NSUInteger *budget,NSUInteger depth){
-    if(!v||!*budget||depth>24||!MCDLive(v,w)||MCDSkipText(v)||*mask==3)return;
-    --*budget;CGRect frame=MCDRect(v,w);
-    if(!CGRectIntersectsRect(frame,w.bounds)||CGRectGetMinY(frame)>CGRectGetHeight(w.bounds)*0.55)return;
-    NSString *title=MCDTitle(v);
-    if(title.length){
-        NSString *t=[[title componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
-        if([t isEqualToString:@"30分钟送达"])*mask|=1;
-        if([t isEqualToString:@"无接触收取餐"])*mask|=2;
-    }
-    for(UIView *child in v.subviews)MCDSkinDefaultTags(child,w,mask,budget,depth+1);
-}
-static BOOL MCDSkinDefaultHome(UIWindow *w,UIViewController *top){
-    if(!w||!top||MCDSensitiveController(top)||!MCDHomeState(w,top,NO))return NO;
-    UITabBarController *tabs=MCDTabs(top);if(tabs&&tabs.selectedIndex!=0)return NO;
-    unsigned mask=0;NSUInteger budget=5000;
-    MCDSkinDefaultTags(top.viewIfLoaded,w,&mask,&budget,0);
-    return mask==3;
-}
+// Offline V17 diagnostic: direct, full-width hero view, not a table cell.
+// Both ordering image views are siblings 205x205 in a 410x205 group.
+// Default hero is 319 points tall with a 168-point decorative background;
+// seasonal hero uses the same ordering positions and a full 341pt background.
 static void MCDSkinFindLabels(UIView *v,UIWindow *w,NSMutableArray<UIImageView *> *left,NSMutableArray<UIImageView *> *right,NSUInteger depth,NSUInteger *budget){
     if(!v||depth>24||!*budget||!MCDLive(v,w)||MCDSkipText(v))return;--*budget;
     if([v isKindOfClass:UILabel.class]){
@@ -75,23 +60,47 @@ static void MCDSkinFindLabels(UIView *v,UIWindow *w,NSMutableArray<UIImageView *
     for(UIView *child in v.subviews)MCDSkinFindLabels(child,w,left,right,depth+1,budget);
 }
 static NSArray *MCDSkinTargets(UIWindow *w,UIViewController *top) {
-    if(!w||!top)return nil;
-    UITabBarController *tabs=MCDTabs(top);
-    if(tabs?tabs.selectedIndex!=0:!(MCDSkinCapturePending&&MCDSkinDefaultHome(w,top)))return nil;
+    if(!w||!top||!MCDHomeState(w,top,NO)||MCDSensitiveController(top))return nil;
+    UITabBarController *tabs=MCDTabs(top);if(tabs&&tabs.selectedIndex!=0)return nil;
     NSMutableArray *left=[NSMutableArray array],*right=[NSMutableArray array];NSUInteger budget=4000;
     MCDSkinFindLabels(top.viewIfLoaded,w,left,right,0,&budget);
     if(!budget||left.count!=1||right.count!=1)return nil;
-    UIImageView *a=left[0],*b=right[0];if(a==b)return nil;
-    CGRect x=MCDRect(a,w),y=MCDRect(b,w);
-    if(fabs(CGRectGetMaxX(x)-CGRectGetMinX(y))>10||fabs(CGRectGetMinY(x)-CGRectGetMinY(y))>3||CGRectGetMidX(x)>=CGRectGetMidX(y))return nil;
-    UITableViewCell *cell=MCDCell(a);if(!cell||cell!=MCDCell(b))return nil;
-    NSMutableArray *bg=[NSMutableArray array];
-    for(UIView *v in cell.subviews)if([v isKindOfClass:UIImageView.class]&&v!=a&&v!=b&&CGRectGetWidth(MCDRect(v,w))>CGRectGetWidth(w.bounds)*0.95)[bg addObject:v];
-    for(UIView *v in cell.contentView.subviews)if([v isKindOfClass:UIImageView.class]&&v!=a&&v!=b&&CGRectGetWidth(MCDRect(v,w))>CGRectGetWidth(w.bounds)*0.95)[bg addObject:v];
-    if(bg.count>1)return nil;
-    return @[a,b,bg.firstObject?:NSNull.null];
+    UIImageView *a=left[0],*b=right[0];if(a==b||a.superview!=b.superview)return nil;
+    UIView *pair=a.superview,*wrapper=pair.superview,*hero=wrapper.superview;
+    if(!hero||!MCDInside(hero,top.viewIfLoaded))return nil;
+    CGRect h=MCDRect(hero,w),x=MCDRect(a,w),y=MCDRect(b,w);
+    if(!MCDNearRect(x,h,15,132,205,205)||!MCDNearRect(y,h,220,132,205,205)||
+       !MCDNearRect(MCDRect(pair,w),h,15,132,410,205)||
+       !MCDNearRect(MCDRect(wrapper,w),h,15,132,410,205)||
+       fabs(CGRectGetWidth(h)-CGRectGetWidth(w.bounds))>6)return nil;
+    // Unique direct wide, noninteractive decorative image; no business controls.
+    NSMutableArray<UIImageView *> *bg=[NSMutableArray array];
+    for(UIView *v in hero.subviews){
+        CGRect f=MCDRect(v,w);
+        if([v isKindOfClass:UIImageView.class]&&!v.userInteractionEnabled&&
+           fabs(CGRectGetWidth(f)-CGRectGetWidth(h))<5&&fabs(CGRectGetMinX(f)-CGRectGetMinX(h))<3&&
+           fabs(CGRectGetMinY(f)-CGRectGetMinY(h))<3)[bg addObject:(UIImageView *)v];
+    }
+    if(bg.count!=1)return nil;
+    return @[a,b,bg.firstObject];
+}
+static BOOL MCDSkinIsDefaultGeometry(NSArray *targets,UIWindow *w) {
+    if(targets.count!=3)return NO;
+    UIImageView *a=targets[0],*background=targets[2];UIView *hero=a.superview.superview.superview;
+    return hero&&background.superview==hero&&MCDNearRect(MCDRect(hero,w),MCDRect(hero,w),0,0,440,319)&&
+        MCDNearRect(MCDRect(background,w),MCDRect(hero,w),0,0,440,168);
+}
+static BOOL MCDSkinFrameEqual(CGRect a,CGRect b){
+    return fabs(a.origin.x-b.origin.x)<1&&fabs(a.origin.y-b.origin.y)<1&&
+           fabs(a.size.width-b.size.width)<1&&fabs(a.size.height-b.size.height)<1;
+}
+static void MCDRestoreSkinHeader(void){
+    if(MCDSkinHeader&&MCDSkinFrameEqual(MCDSkinHeader.frame,MCDSkinAppliedHeaderFrame))
+        MCDSkinHeader.frame=MCDSkinOriginalHeaderFrame;
+    MCDSkinHeader=nil;
 }
 static void MCDRestoreSkin(void){
+    MCDRestoreSkinHeader();
     for(UIImageView *v in MCDSkinOriginals.keyEnumerator.allObjects){
         id replacement=[MCDSkinReplacements objectForKey:v];id old=[MCDSkinOriginals objectForKey:v];
         if(v.image==(replacement==NSNull.null?nil:replacement))v.image=old==NSNull.null?nil:old;
@@ -113,17 +122,15 @@ static BOOL MCDSaveCurrentSkin(NSArray *targets){
 static void MCDCaptureSkinPending(UIWindow *w,UIViewController *top) {
     if(!MCDSkinCapturePending||!w||!top||MCDArmed||MCDKeyboard||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||MCDSensitiveController(top))return;
-    if(!MCDSkinDefaultHome(w,top)){
-        if(MCDHomeState(w,top,NO))MCDSkinFinding=@"等待默认皮肤的两个点餐副标题";
-        return;
-    }
+    if(!MCDSkinCaptureReady){MCDSkinFinding=@"已预约，断网后重开应用采集";return;}
     MCDRestoreSkin();
     NSArray *targets=MCDSkinTargets(w,top);
-    if(!targets){MCDSkinFinding=@"默认首页已识别，未匹配图像控件；请采集当前页诊断";return;}
+    if(!targets){if(MCDHomeState(w,top,NO))MCDSkinFinding=@"等待匹配真实首页点餐图及顶部背景";return;}
+    if(!MCDSkinIsDefaultGeometry(targets,w)){MCDSkinFinding=@"已匹配首页，等待默认319/168点背景结构";return;}
     CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();if(now<MCDSkinNextSaveAttempt)return;
     MCDSkinNextSaveAttempt=now+3.0;
     if(MCDSaveCurrentSkin(targets)){
-        MCDSkinCapturePending=NO;MCDSkinNextSaveAttempt=0;MCDSkinEnabled=YES;
+        MCDSkinCapturePending=NO;MCDSkinCaptureReady=NO;MCDSkinNextSaveAttempt=0;MCDSkinEnabled=YES;
         MCDSkinFinding=@"已保存当前默认首页图像，联网后可使用";MCDSavePreferences();
         UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"默认首页皮肤已保存" message:@"恢复联网后将使用刚刚保存的图像。" preferredStyle:UIAlertControllerStyleAlert];
         [notice addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
@@ -146,6 +153,15 @@ static void MCDApplySkin(UIWindow *w,UIViewController *top){
         if(old.image==(r==NSNull.null?nil:r))old.image=o==NSNull.null?nil:o;
         [MCDSkinOriginals removeObjectForKey:old];[MCDSkinReplacements removeObjectForKey:old];
     }
+    UIImageView *background=targets[2];
+    if(MCDSkinHeader!=background){MCDRestoreSkinHeader();MCDSkinHeader=background;MCDSkinOriginalHeaderFrame=background.frame;}
+    CGRect f=background.frame;
+    CGFloat expected=CGRectGetWidth(background.superview.bounds)*168.0/440.0;
+    // Shrink only the decorative image view, never the parent/ordering cards.
+    if(fabs(f.size.height-expected)>1){
+        if(!MCDSkinFrameEqual(f,MCDSkinAppliedHeaderFrame))MCDSkinOriginalHeaderFrame=f;
+        f.size.height=expected;MCDSkinAppliedHeaderFrame=f;background.frame=f;
+    }else MCDSkinAppliedHeaderFrame=f;
     for(NSUInteger i=0;i<3;i++){
         id obj=targets[i];if(![obj isKindOfClass:UIImageView.class])continue;
         UIImageView *v=obj;id image=MCDSkinImages[i];

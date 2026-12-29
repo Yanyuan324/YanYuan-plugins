@@ -32,12 +32,20 @@ echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }
 xcrun --sdk iphoneos --show-sdk-path >/dev/null
 mkdir -p dist
-xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
-  -fobjc-arc -fblocks -O2 -Wall -Wextra -dynamiclib \
+sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
+xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$sdk_path" \
+  -fobjc-arc -fblocks -O2 -Wall -Wextra -c \
   "-DMCD_TARGET_BUNDLE_ID=\"$bundle\"" "-DMCD_TARGET_VERSION=\"$version\"" "-DMCD_TARGET_BUILD=\"$build\"" \
-  -framework UIKit -framework Foundation -framework CoreGraphics \
-  -Wl,-install_name,@rpath/MCDUILab.dylib \
-  MCDUILab.m -o dist/MCDUILab.dylib
+  MCDUILab.m -o dist/MCDUILab.o
+# Link through swiftc so the Swift runtime/autolink entries are resolved.
+# No third-party dependencies; the only Swift code is the SwiftUI TabView bridge.
+xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$sdk_path" \
+  -swift-version 5 -parse-as-library -O -emit-library -module-name MCDUILabSwift \
+  MCDSwiftNativeTabs.swift dist/MCDUILab.o \
+  -framework UIKit -framework Foundation -framework CoreGraphics -framework SwiftUI \
+  -Xlinker -install_name -Xlinker @rpath/MCDUILab.dylib \
+  -o dist/MCDUILab.dylib
+rm -f dist/MCDUILab.o
 # Ad-hoc signature only; the user's signing tool must sign it again with the app.
 codesign --force --sign - --timestamp=none dist/MCDUILab.dylib
 file dist/MCDUILab.dylib

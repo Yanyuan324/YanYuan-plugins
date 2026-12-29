@@ -349,6 +349,9 @@ static void MCDCollectNodes(UIView *v, UIWindow *w, CGRect visible, NSInteger pa
 }
 static BOOL MCDBadgeRouteProbeEnabled=NO,MCDBadgeProbeSawList=NO;
 static NSDictionary *MCDBadgeRouteProbe(UIWindow *w,UIViewController *top);
+static void MCDBadgeRouteObservationStart(void);
+static void MCDBadgeRouteObservationStop(void);
+static NSArray *MCDBadgeRouteObservationEvents(void);
 static NSDictionary *MCDCollectPage(UIWindow *w, UIViewController *top) {
     NSMutableArray<NSMutableDictionary *> *nodes=[NSMutableArray array];
     NSMutableArray<UIView *> *objects=[NSMutableArray array];
@@ -475,12 +478,14 @@ static UIViewController *MCDDiagnosticPresenter(UIWindow *w) {
     return top;
 }
 static NSData *MCDReportData(void) {
-    return [NSJSONSerialization dataWithJSONObject:@{@"schema":@"mcd-ui-diagnostic-11",
-        @"labelLegend":MCDKnownNames(),@"pages":MCDPages?:@[]} options:NSJSONWritingSortedKeys error:nil];
+    NSMutableDictionary *data=[@{@"schema":@"mcd-ui-diagnostic-11",
+        @"labelLegend":MCDKnownNames(),@"pages":MCDPages?:@[]} mutableCopy];
+    if(MCDBadgeRouteProbeEnabled)data[@"badgeRouteEvents"]=MCDBadgeRouteObservationEvents();
+    return [NSJSONSerialization dataWithJSONObject:data options:NSJSONWritingSortedKeys error:nil];
 }
 static void MCDStopPanel(void) {
     ++MCDExportGeneration;
-    MCDArmed=NO;MCDBadgeRouteProbeEnabled=NO;MCDBadgeProbeSawList=NO;
+    MCDArmed=NO;MCDBadgeRouteObservationStop();MCDBadgeRouteProbeEnabled=NO;MCDBadgeProbeSawList=NO;
     [MCDPanelTimer invalidate]; MCDPanelTimer=nil;
     MCDPanel.hidden=YES; MCDPanel.rootViewController=nil; MCDPanel=nil;
     MCDStatus=nil; MCDCaptureButton=nil; MCDFinishButton=nil;
@@ -946,8 +951,32 @@ static NSMapTable<UIView *,NSNumber *> *MCDMyHidden;
 static void MCDStopMyCollapse(void);
 static void MCDRestoreBadgePreview(void);
 static void MCDRestoreMyPair(void);
+static UIView *MCDMyBottomFill;
+static __weak UITableView *MCDMyBottomFillTable;
+static void MCDRestoreMyBottomFill(void){
+    [MCDMyBottomFill removeFromSuperview];MCDMyBottomFill=nil;MCDMyBottomFillTable=nil;
+}
+static void MCDApplyMyBottomFill(UITableView *table){
+    if(!table||!table.window||!table.visibleCells.count){MCDRestoreMyBottomFill();return;}
+    // Only paint beyond actual scroll content, behind all existing cells.
+    CGRect bounds=table.bounds;CGFloat end=table.contentSize.height,visibleBottom=CGRectGetMaxY(bounds);
+    if(!isfinite(end)||end<=0||visibleBottom<=end+1){MCDRestoreMyBottomFill();return;}
+    if(table.tableFooterView&&CGRectGetHeight(table.tableFooterView.frame)>1){
+        end=MAX(end,CGRectGetMaxY(table.tableFooterView.frame));
+    }
+    if(visibleBottom<=end+1){MCDRestoreMyBottomFill();return;}
+    if(MCDMyBottomFillTable!=table||MCDMyBottomFill.superview!=table){
+        MCDRestoreMyBottomFill();MCDMyBottomFill=[UIView new];
+        MCDMyBottomFill.backgroundColor=UIColor.whiteColor;
+        MCDMyBottomFill.userInteractionEnabled=NO;MCDMyBottomFill.accessibilityElementsHidden=YES;
+        if(table.backgroundView.superview==table)[table insertSubview:MCDMyBottomFill aboveSubview:table.backgroundView];
+        else [table insertSubview:MCDMyBottomFill atIndex:0];
+        MCDMyBottomFillTable=table;
+    }
+    MCDMyBottomFill.frame=CGRectMake(CGRectGetMinX(bounds),end,CGRectGetWidth(bounds),visibleBottom-end);
+}
 static void MCDRestoreMy(void) {
-    MCDStopMyCollapse(); MCDRestoreBadgePreview(); MCDRestoreMyPair();
+    MCDStopMyCollapse(); MCDRestoreBadgePreview(); MCDRestoreMyPair();MCDRestoreMyBottomFill();
     for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) MCDVisualRestore(v);
     [MCDMyHidden removeAllObjects];
 }
@@ -1172,7 +1201,7 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
             if(MCDVisualHide(v)) [MCDMyHidden setObject:kind forKey:v];
         }
     }];
-    MCDApplyMyPair(w,targets); MCDRenderBadgePreview(targets);
+    MCDApplyMyPair(w,targets); MCDRenderBadgePreview(targets);MCDApplyMyBottomFill(tables[0]);
 }
 // Optional two-slot experiment, not a replacement navigation controller.
 // The exact original native hit controls are moved with their visible icons.
@@ -1393,7 +1422,7 @@ static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
 @implementation MCDLab12Entry
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
-    return !MCDMenuPending && g==MCDMinePress && g.view==MCDMineControl &&
+    return !MCDMenuPending && g==MCDMinePress && g.view==MCDMineControl && MCDStandaloneMineGesture(g,w,top) &&
            MCDMineControl && MCDIndependentMine(w,top)==MCDMineControl;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
@@ -1458,8 +1487,8 @@ static void MCDRefreshBinding(void) {
         MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs(); MCDRestoreGlass(); MCDRestoreSkin(); MCDRestoreStandalone();
         MCDDetachMine();MCDRemoveRecovery();return;
     }
-    if(MCDStandalonePanel&&MCDTabs(top)==MCDStandaloneOwner&&MCDStandaloneRootSelected(MCDStandaloneOwner,top)&&!MCDStandaloneContext(w,top)){
-        MCDStandaloneFailed=YES;MCDStandaloneFinding=@"独立底栏失去命中或映射，已回退";
+    if(MCDStandalonePanel&&MCDStandaloneSafeRoot(w,top)&&!MCDStandaloneRepair(w,top)){
+        MCDStandaloneFinding=@"SwiftUI 底栏重绑定失败，暂恢复原栏";
         MCDRestoreStandalone();
     }
     if(MCDSkinCapturePending)MCDCaptureSkinPending(w,top);
@@ -1542,7 +1571,7 @@ __attribute__((constructor)) static void MCDStart(void) {
             }
             NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
+                usingBlock:^(__unused NSNotification *note){ if(MCDSkinCapturePending)MCDSkinCaptureReady=YES; MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
                     if(MCDMyDelegate.table){if(!MCDPendingHeightTables)MCDPendingHeightTables=[NSHashTable weakObjectsHashTable];[MCDPendingHeightTables addObject:MCDMyDelegate.table];}

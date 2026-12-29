@@ -4,9 +4,7 @@
 static __weak UITabBarController *MCDStandaloneOwner;
 static NSArray<UIViewController *> *MCDStandaloneControllers;
 static NSArray<UITabBarItem *> *MCDStandaloneItems;
-static UIVisualEffectView *MCDStandalonePanel;
-static UIButton *MCDStandaloneHome,*MCDStandaloneMine;
-static NSArray<UIButton *> *MCDStandaloneButtons;
+static UIControl *MCDStandalonePanel;
 static NSArray<NSNumber *> *MCDStandaloneIndexes;
 static NSArray<NSString *> *MCDStandaloneTitles;
 static BOOL MCDStandaloneTwoMode=NO;
@@ -34,10 +32,11 @@ static BOOL MCDStandaloneShownEnabled(UITabBarController *tabs){
 }
 static BOOL MCDStandaloneModel(UITabBarController *tabs) {
     NSUInteger n=tabs.viewControllers.count;
-    if((n!=4&&n!=5)||tabs.tabBar.items.count!=n||
-       ![tabs.viewControllers isEqualToArray:MCDStandaloneControllers]||
-       ![tabs.tabBar.items isEqualToArray:MCDStandaloneItems])return NO;
-    for(NSUInteger i=0;i<n;i++)if(tabs.viewControllers[i].tabBarItem!=tabs.tabBar.items[i])return NO;
+    if((n!=4&&n!=5)||MCDStandaloneItems.count!=n||
+       ![tabs.viewControllers isEqualToArray:MCDStandaloneControllers])return NO;
+    // Hidden system bars can rebuild/detach their item views on selection.
+    // Guard the original controller/item identities, not transient bar views.
+    for(NSUInteger i=0;i<n;i++)if(tabs.viewControllers[i].tabBarItem!=MCDStandaloneItems[i])return NO;
     return MCDStandaloneTwoMode==MCDTwoTabEnabled&&MCDStandaloneShownEnabled(tabs)&&MCDStandaloneDelegateSupported(tabs)&&
         mcd_standalone_allowed(n,tabs.selectedIndex,MCDStandaloneTwoMode)&&tabs.selectedViewController==tabs.viewControllers[tabs.selectedIndex];
 }
@@ -49,25 +48,41 @@ static BOOL MCDStandaloneNativeGone(UITabBarController *tabs, UIWindow *w) {
     }
     return NO;
 }
-static BOOL MCDStandaloneHit(UIWindow *w,UIButton *button){
-    if(!button||!MCDLive(button,w)||!button.enabled||!button.userInteractionEnabled)return NO;
-    CGPoint center=[button convertPoint:CGPointMake(CGRectGetMidX(button.bounds),CGRectGetMidY(button.bounds)) toView:w];
-    return MCDInside([w hitTest:center withEvent:nil],button);
+@protocol MCDSwiftNativeTabsBridge <NSObject>
++ (UIViewController *)createWithTitles:(NSArray<NSString *> *)titles symbols:(NSArray<NSString *> *)symbols indexes:(NSArray<NSNumber *> *)indexes selected:(NSInteger)selected onSelect:(void (^)(NSInteger))onSelect;
+- (void)setSelectedIndex:(NSInteger)index;
+- (UITabBar *)nativeTabBarView;
+@end
+static UIViewController<MCDSwiftNativeTabsBridge> *MCDStandaloneHost;
+static BOOL MCDStandalonePending=NO;
+static NSUInteger MCDStandaloneGeneration=0;
+static UITabBar *MCDStandaloneSwiftBar(void){return [MCDStandaloneHost nativeTabBarView];}
+static BOOL MCDStandaloneSafeRoot(UIWindow *w,UIViewController *top){
+    return w&&top&&!MCDArmed&&!MCDKeyboard&&!MCDSensitiveController(top)&&
+        UIApplication.sharedApplication.applicationState==UIApplicationStateActive&&
+        !UIAccessibilityIsVoiceOverRunning()&&!UIAccessibilityIsSwitchControlRunning()&&
+        MCDTabs(top)==MCDStandaloneOwner&&MCDStandaloneModel(MCDStandaloneOwner)&&
+        MCDStandaloneRootSelected(MCDStandaloneOwner,top);
 }
 static BOOL MCDStandaloneContext(UIWindow *w, UIViewController *top) {
-    if(!MCDStandalonePanel||!w||!top||MCDArmed||MCDKeyboard||MCDSensitiveController(top)||
-       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
-       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return NO;
-    UITabBarController *tabs=MCDTabs(top);
-    if(tabs!=MCDStandaloneOwner||!MCDStandaloneModel(tabs)||!MCDStandaloneRootSelected(tabs,top)||
-       MCDStandalonePanel.superview!=tabs.viewIfLoaded||!MCDLive(MCDStandalonePanel,w)||
-       !MCDStandaloneNativeGone(tabs,w)||!MCDStandaloneOwnsHidden||
-       MCDStandaloneButtons.count!=(MCDStandaloneTwoMode?2:tabs.viewControllers.count))return NO;
-    for(UIButton *button in MCDStandaloneButtons)if(!MCDStandaloneHit(w,button))return NO;
-    return YES;
+    UITabBar *bar=MCDStandaloneSwiftBar();
+    return !MCDStandalonePending&&MCDStandaloneSafeRoot(w,top)&&MCDStandalonePanel&&
+        MCDStandalonePanel.superview==MCDStandaloneOwner.viewIfLoaded&&MCDLive(MCDStandalonePanel,w)&&
+        MCDStandaloneOwnsHidden&&MCDStandaloneNativeGone(MCDStandaloneOwner,w)&&
+        bar&&MCDLive(bar,w)&&bar.items.count==MCDStandaloneIndexes.count;
 }
 static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top) {
-    return MCDStandaloneContext(w,top)?MCDStandaloneMine:nil;
+    return MCDStandaloneContext(w,top)?MCDStandalonePanel:nil;
+}
+static BOOL MCDStandaloneMineGesture(UIGestureRecognizer *gesture,UIWindow *w,UIViewController *top){
+    if(gesture.view!=MCDStandalonePanel)return YES;
+    if(!MCDStandaloneContext(w,top))return NO;
+    UITabBar *bar=MCDStandaloneSwiftBar();NSUInteger count=bar.items.count;
+    if(count<2)return NO;
+    CGRect rect=bar.bounds;CGPoint p=[gesture locationInView:bar];
+    if(!CGRectContainsPoint(rect,p)||p.x<CGRectGetMaxX(rect)-CGRectGetWidth(rect)/count)return NO;
+    UIView *hit=[w hitTest:[gesture locationInView:w] withEvent:nil];
+    return MCDInside(hit,MCDStandalonePanel);
 }
 static BOOL MCDStandaloneSelectedIsRoot(UITabBarController *tabs) {
     UIViewController *selected=tabs.selectedViewController;
@@ -80,19 +95,20 @@ static void MCDStandaloneClearOwnership(void) {
     MCDStandaloneOwnsHidden=NO;MCDStandaloneOwnsInsets=NO;
 }
 static void MCDRestoreStandalone(void) {
+    ++MCDStandaloneGeneration;MCDStandalonePending=NO;MCDStandaloneApplying=NO;
     UITabBarController *tabs=MCDStandaloneOwner;
-    [MCDStandalonePanel removeFromSuperview];MCDStandalonePanel=nil;MCDStandaloneHome=nil;MCDStandaloneMine=nil;MCDStandaloneButtons=nil;MCDStandaloneIndexes=nil;MCDStandaloneTitles=nil;
+    UIViewController *host=MCDStandaloneHost;
+    if(host.parentViewController)[host willMoveToParentViewController:nil];
+    [MCDStandalonePanel removeFromSuperview];
+    if(host.parentViewController)[host removeFromParentViewController];
+    MCDStandaloneHost=nil;MCDStandalonePanel=nil;MCDStandaloneIndexes=nil;MCDStandaloneTitles=nil;
     if(tabs&&MCDStandaloneOwnsInsets){
         UIEdgeInsets current=tabs.additionalSafeAreaInsets;
-        // Only the bottom edge was ours. Preserve an unrelated top/side
-        // mutation by the application while restoring our owned bottom inset.
         if(fabs(current.bottom-MCDStandaloneAppliedInsets.bottom)<0.5){
             current.bottom=MCDStandaloneOriginalInsets.bottom;tabs.additionalSafeAreaInsets=current;
         }
     }
     MCDStandaloneOwnsInsets=NO;
-    // Do not force a tab bar onto a pushed ordering/account page. Drop the
-    // overlay immediately; release the hidden flag when the root returns.
     if(tabs&&MCDStandaloneOwnsHidden&&!MCDStandaloneSelectedIsRoot(tabs))return;
     if(tabs&&MCDStandaloneOwnsHidden){
         if(@available(iOS 18.0,*)){if(tabs.isTabBarHidden)[tabs setTabBarHidden:NO animated:NO];}
@@ -109,79 +125,88 @@ static void MCDStandaloneFlushPending(UIWindow *w,UIViewController *top) {
     }
 }
 static CGRect MCDStandaloneFrame(UIWindow *w,UIView *host) {
+    // Let the SwiftUI system tab view draw the bar. The transparent host's
+    // band remains above the device home indicator, not under it.
     CGRect safe=[w convertRect:w.safeAreaLayoutGuide.layoutFrame toView:host];
-    CGFloat width=CGRectGetWidth(safe)-32,height=60;
+    CGFloat width=CGRectGetWidth(safe),height=82;
     if(width<180||CGRectGetHeight(safe)<height+20)return CGRectZero;
-    return CGRectMake(CGRectGetMinX(safe)+16,CGRectGetMaxY(safe)-height-7,width,height);
+    return CGRectMake(CGRectGetMinX(safe),CGRectGetMaxY(safe)-height-4,width,height);
 }
-static void MCDStandaloneLayout(UIWindow *w,UITabBarController *tabs) {
-    CGRect f=MCDStandaloneFrame(w,tabs.view);
-    if(CGRectIsEmpty(f)||!MCDStandaloneButtons.count)return;
-    MCDStandalonePanel.frame=f;
-    CGFloat width=CGRectGetWidth(f)/MCDStandaloneButtons.count,height=CGRectGetHeight(f);
-    for(NSUInteger i=0;i<MCDStandaloneButtons.count;i++){
-        UIButton *button=MCDStandaloneButtons[i];
-        button.frame=CGRectMake(i*width+3,4,width-6,height-8);
-        button.layer.cornerRadius=(height-8)/2;
-    }
-}
-static NSString *MCDStandaloneSymbol(MCDTabKind kind,BOOL selected){
-    switch(kind){
-        case MCD_HOME:return selected?@"house.fill":@"house";
-        case MCD_MINE:return selected?@"person.crop.circle.fill":@"person.crop.circle";
-        case MCD_DRAW:return selected?@"ticket.fill":@"ticket";
-        case MCD_GOLD:return selected?@"creditcard.fill":@"creditcard";
-        case MCD_MALL:return selected?@"bag.fill":@"bag";
-        default:return @"circle";
-    }
-}
-static void MCDStandaloneButtonStyle(UIButton *button,NSString *title,BOOL selected) {
-    UIButtonConfiguration *cfg=[UIButtonConfiguration plainButtonConfiguration];
-    cfg.attributedTitle=[[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:MCDStandaloneTwoMode?13:11 weight:UIFontWeightSemibold]}];
-    cfg.image=[UIImage systemImageNamed:MCDStandaloneSymbol(MCDKind(title),selected) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:MCDStandaloneTwoMode?22:20 weight:UIImageSymbolWeightSemibold]];
-    cfg.imagePlacement=NSDirectionalRectEdgeTop;cfg.imagePadding=3;
-    cfg.baseForegroundColor=selected?[UIColor colorWithRed:0.70 green:0.42 blue:0.04 alpha:1]:UIColor.labelColor;
-    cfg.contentInsets=NSDirectionalEdgeInsetsMake(2,2,2,2);
-    button.configuration=cfg;button.selected=selected;
-    button.backgroundColor=selected?[UIColor colorWithRed:1 green:0.72 blue:0.12 alpha:0.18]:UIColor.clearColor;
-    button.accessibilityTraits=UIAccessibilityTraitButton|(selected?UIAccessibilityTraitSelected:0);
+static NSString *MCDStandaloneSymbol(MCDTabKind kind){
+    switch(kind){case MCD_HOME:return @"house";case MCD_MINE:return @"person";case MCD_DRAW:return @"ticket";case MCD_GOLD:return @"creditcard";case MCD_MALL:return @"bag";default:return @"circle";}
 }
 static void MCDStandaloneSelection(UITabBarController *tabs) {
-    for(NSUInteger i=0;i<MCDStandaloneButtons.count;i++){
-        UIButton *button=MCDStandaloneButtons[i];
-        BOOL selected=tabs.selectedIndex==MCDStandaloneIndexes[i].unsignedIntegerValue;
-        if(!button.configuration||button.selected!=selected)MCDStandaloneButtonStyle(button,MCDStandaloneTitles[i],selected);
-    }
+    if(tabs&&MCDStandaloneHost)[MCDStandaloneHost setSelectedIndex:tabs.selectedIndex];
 }
-@interface MCDStandaloneTarget : NSObject
-- (void)select:(UIButton *)button;
-@end
-@implementation MCDStandaloneTarget
-- (void)select:(UIButton *)button {
-    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
-    if(MCDStandaloneApplying||!MCDStandaloneContext(w,top)||![MCDStandaloneButtons containsObject:button])return;
-    UITabBarController *tabs=MCDStandaloneOwner;NSUInteger desired=(NSUInteger)button.tag;
-    if(![MCDStandaloneIndexes containsObject:@(desired)]||!mcd_standalone_allowed(tabs.viewControllers.count,desired,MCDStandaloneTwoMode))return;
-    UIViewController *target=MCDStandaloneControllers[desired],*before=tabs.selectedViewController;
-    if(before==target||!target.tabBarItem.enabled||!MCDStandaloneDelegateSupported(tabs))return;
-    id<UITabBarControllerDelegate> delegate=tabs.delegate;
-    MCDStandaloneApplying=YES;
-    BOOL allowed=![delegate respondsToSelector:@selector(tabBarController:shouldSelectViewController:)]||
-        [delegate tabBarController:tabs shouldSelectViewController:target];
-    // A delegate may reject, redirect or present a modal: do not override it.
-    if(allowed&&target.tabBarItem.enabled&&MCDDiagnosticPresenter(w)==top&&MCDStandaloneContext(w,top)&&tabs.delegate==delegate&&tabs.selectedViewController==before){
-        tabs.selectedIndex=desired;
-        if(tabs.selectedViewController==target&&tabs.delegate==delegate&&
-           [delegate respondsToSelector:@selector(tabBarController:didSelectViewController:)])
-            [delegate tabBarController:tabs didSelectViewController:target];
-    }
-    MCDStandaloneApplying=NO;
-    if(tabs.selectedViewController==target)MCDStandaloneSelection(tabs);
-    // Re-check outside UIKit delegate/selection stack.
+static void MCDStandaloneFail(NSString *reason){
+    MCDRestoreStandalone();MCDStandaloneFailed=YES;MCDStandaloneFinding=reason;
     dispatch_async(dispatch_get_main_queue(),^{MCDRefreshBinding();});
 }
-@end
-static MCDStandaloneTarget *MCDStandaloneActions;
+static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
+    if(MCDStandalonePending||MCDStandaloneApplying||!MCDStandaloneSafeRoot(w,top)||!MCDStandalonePanel)return NO;
+    UITabBarController *tabs=MCDStandaloneOwner;
+    if(!MCDStandaloneOwnsHidden)return NO;
+    if(@available(iOS 26.0,*)){
+        if(!MCDStandaloneNativeGone(tabs,w)){
+            MCDStandalonePanel.hidden=YES;
+            [tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
+            if(!MCDStandaloneNativeGone(tabs,w))return NO;
+        }
+        UIEdgeInsets current=tabs.additionalSafeAreaInsets;
+        if(fabs(current.bottom-MCDStandaloneAppliedInsets.bottom)>=0.5){
+            if(fabs(current.bottom-MCDStandaloneOriginalInsets.bottom)>=0.5)return NO;
+            current.bottom=MCDStandaloneAppliedInsets.bottom;
+            tabs.additionalSafeAreaInsets=current;
+        }
+        if(MCDStandalonePanel.superview!=tabs.viewIfLoaded)return NO;
+        CGRect frame=MCDStandaloneFrame(w,tabs.view);
+        if(CGRectIsEmpty(frame))return NO;
+        if(!CGRectEqualToRect(MCDStandalonePanel.frame,frame))MCDStandalonePanel.frame=frame;
+        MCDStandalonePanel.hidden=NO;
+        [tabs.view bringSubviewToFront:MCDStandalonePanel];
+        MCDStandaloneSelection(tabs);
+        return MCDStandaloneContext(w,top);
+    }
+    return NO;
+}
+static void MCDStandaloneAfterSelection(NSUInteger generation,NSUInteger retries){
+    if(generation!=MCDStandaloneGeneration||!MCDStandalonePanel)return;
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    if(!top&&retries){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneAfterSelection(generation,retries-1);});return;
+    }
+    MCDStandaloneApplying=NO;
+    if(!MCDStandaloneSafeRoot(w,top)){
+        MCDStandaloneFinding=@"原生页面或模态变更，暂恢复原栏";MCDRestoreStandalone();MCDRefreshBinding();return;
+    }
+    if(!MCDStandaloneRepair(w,top)){
+        if(retries){MCDStandaloneApplying=YES;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneAfterSelection(generation,retries-1);});return;}
+        MCDStandaloneFail(@"切页后 SwiftUI 底栏或安全区重新绑定失败");return;
+    }
+    MCDStandaloneFinding=@"系统 SwiftUI TabView 已重新绑定";MCDRefreshBinding();
+}
+static void MCDStandaloneHandleSelection(NSInteger index){
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    UITabBarController *tabs=MCDStandaloneOwner;
+    if(MCDStandaloneApplying||!MCDStandaloneContext(w,top)||index<0||
+       ![MCDStandaloneIndexes containsObject:@(index)]||!mcd_standalone_allowed(tabs.viewControllers.count,(NSUInteger)index,MCDStandaloneTwoMode)){
+        MCDStandaloneSelection(tabs);return;
+    }
+    UIViewController *target=MCDStandaloneControllers[(NSUInteger)index],*before=tabs.selectedViewController;
+    if(before==target||!target.tabBarItem.enabled||!MCDStandaloneDelegateSupported(tabs)){MCDStandaloneSelection(tabs);return;}
+    id<UITabBarControllerDelegate> delegate=tabs.delegate;MCDStandaloneApplying=YES;
+    BOOL allowed=![delegate respondsToSelector:@selector(tabBarController:shouldSelectViewController:)]||
+        [delegate tabBarController:tabs shouldSelectViewController:target];
+    if(allowed&&target.tabBarItem.enabled&&MCDDiagnosticPresenter(w)==top&&MCDStandaloneSafeRoot(w,top)&&tabs.delegate==delegate&&tabs.selectedViewController==before){
+        tabs.selectedIndex=(NSUInteger)index;
+        if(tabs.selectedViewController==target&&tabs.delegate==delegate&&[delegate respondsToSelector:@selector(tabBarController:didSelectViewController:)])
+            [delegate tabBarController:tabs didSelectViewController:target];
+    }
+    MCDStandaloneSelection(tabs);
+    if(!MCDStandaloneNativeGone(tabs,w))MCDStandalonePanel.hidden=YES;
+    NSUInteger g=++MCDStandaloneGeneration;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneAfterSelection(g,8);});
+}
 static NSString *MCDStandaloneOriginalTitle(UIView *item,UIWindow *w){
     NSString *result=nil;
     for(UIView *box in item.subviews)if([box isMemberOfClass:UIView.class]&&MCDLive(box,w))
@@ -224,66 +249,80 @@ static NSArray<NSString *> *MCDStandaloneInitial(UIWindow *w,UIViewController *t
     }else if(!mcd_row_order(kinds,n))return nil;
     return titles;
 }
+static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries){
+    if(generation!=MCDStandaloneGeneration||!MCDStandalonePending||!MCDStandalonePanel)return;
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    UITabBarController *tabs=MCDStandaloneOwner;
+    if(!MCDStandaloneEnabled||!MCDStandaloneSafeRoot(w,top)||MCDStandalonePanel.superview!=tabs.viewIfLoaded){
+        MCDRestoreStandalone();return;
+    }
+    [MCDStandalonePanel layoutIfNeeded];[tabs.view layoutIfNeeded];
+    UITabBar *swiftBar=MCDStandaloneSwiftBar();
+    if(!swiftBar||CGRectIsEmpty(swiftBar.bounds)){
+        if(retries){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneFinishInstall(generation,retries-1);});return;}
+        MCDStandaloneFail(@"SwiftUI 系统底栏未定位，保留原底栏");return;
+    }
+    if(@available(iOS 26.0,*)){
+        MCDStandaloneOwnsHidden=YES;[tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
+        CGRect safe=[w convertRect:w.safeAreaLayoutGuide.layoutFrame toView:tabs.view];
+        if(!MCDStandaloneNativeGone(tabs,w)||CGRectGetMaxY(tabs.contentLayoutGuide.layoutFrame)<CGRectGetMaxY(safe)-4){
+            MCDStandaloneFail(@"系统未释放原底栏空间，已回退");return;
+        }
+        CGRect frame=MCDStandaloneFrame(w,tabs.view);
+        if(CGRectIsEmpty(frame)){MCDStandaloneFail(@"SwiftUI 底栏空间不足");return;}
+        MCDStandaloneAppliedInsets=tabs.additionalSafeAreaInsets;
+        MCDStandaloneOriginalInsets=MCDStandaloneAppliedInsets;
+        MCDStandaloneAppliedInsets.bottom+=CGRectGetHeight(frame)+6;
+        tabs.additionalSafeAreaInsets=MCDStandaloneAppliedInsets;MCDStandaloneOwnsInsets=YES;
+        MCDStandalonePanel.frame=frame;MCDStandalonePanel.hidden=NO;
+        [tabs.view bringSubviewToFront:MCDStandalonePanel];MCDStandaloneSelection(tabs);
+        [tabs.view layoutIfNeeded];MCDStandalonePending=NO;MCDStandaloneApplying=NO;
+        MCDStandaloneFinding=[NSString stringWithFormat:@"SwiftUI 原生 TabView · %lu项",(unsigned long)MCDStandaloneIndexes.count];
+        // Avoid declaring failure in the same UIKit layout pass.
+        MCDStandaloneApplying=YES;NSUInteger g=++MCDStandaloneGeneration;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneAfterSelection(g,8);});
+    }else MCDStandaloneFail(@"系统不支持 SwiftUI 玻璃底栏");
+}
 static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
-    if(!MCDStandaloneEnabled||MCDStandaloneFailed||MCDStandaloneApplying){return NO;}
+    if(!MCDStandaloneEnabled||MCDStandaloneFailed)return NO;
+    if(MCDStandaloneApplying||MCDStandalonePending)return MCDStandalonePanel!=nil;
     if(@available(iOS 26.0,*)){
         if(MCDStandalonePanel){
-            if(!MCDStandaloneContext(w,top)){MCDRestoreStandalone();MCDStandaloneFinding=@"容器或原生映射变化，等待重新匹配";return NO;}
-            if(fabs(MCDStandaloneOwner.additionalSafeAreaInsets.bottom-MCDStandaloneAppliedInsets.bottom)>=0.5){
-                MCDRestoreStandalone();MCDStandaloneFailed=YES;MCDStandaloneFinding=@"安全区被应用变更，回退原底栏";return NO;
-            }
-            MCDStandaloneLayout(w,MCDStandaloneOwner);MCDStandaloneSelection(MCDStandaloneOwner);
+            if(!MCDStandaloneRepair(w,top)){MCDStandaloneFinding=@"SwiftUI 容器、映射或安全区变化，回退原栏";MCDRestoreStandalone();return NO;}
             return YES;
         }
         if(MCDStandaloneOwnsHidden)return NO;
         UITabBarController *tabs=MCDEntryContext(w,top);
         if(!tabs||tabs.isTabBarHidden)return NO;
         if(!MCDStandaloneShownEnabled(tabs)||!MCDStandaloneDelegateSupported(tabs)){
-            MCDStandaloneFinding=@"原生入口未启用或选择代理不兼容，保留原底栏";return NO;
+            MCDStandaloneFinding=@"原生入口未启用或选择代理不兼容";return NO;
         }
         MCDRestoreTabs();MCDRestoreGlass();
         NSArray<NSString *> *titles=MCDStandaloneInitial(w,top,tabs);
-        if(!titles){MCDStandaloneFinding=@"等待原生底栏标签和命中映射";return NO;}
+        if(!titles){MCDStandaloneFinding=@"等待原生标签和命中映射";return NO;}
         CGRect f=MCDStandaloneFrame(w,tabs.view);if(CGRectIsEmpty(f))return NO;
         MCDStandaloneOwner=tabs;MCDStandaloneControllers=[tabs.viewControllers copy];MCDStandaloneItems=[tabs.tabBar.items copy];
         MCDStandaloneTwoMode=MCDTwoTabEnabled;MCDStandaloneTitles=[titles copy];
-        NSMutableArray *indexes=[NSMutableArray array];
+        NSMutableArray *indexes=[NSMutableArray array],*symbols=[NSMutableArray array];
         for(NSUInteger i=0;i<tabs.viewControllers.count;i++)if(mcd_standalone_allowed(tabs.viewControllers.count,i,MCDStandaloneTwoMode))[indexes addObject:@(i)];
+        for(NSString *title in titles)[symbols addObject:MCDStandaloneSymbol(MCDKind(title))];
         MCDStandaloneIndexes=[indexes copy];
-        MCDStandaloneOriginalInsets=tabs.additionalSafeAreaInsets;MCDStandaloneOwnsHidden=YES;
-        [tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
-        CGRect safe=[w convertRect:w.safeAreaLayoutGuide.layoutFrame toView:tabs.view];
-        // Confirm the original bar is gone and UIKit released its reserved
-        // layout area, not merely painted a second control over a white strip.
-        if(!MCDStandaloneNativeGone(tabs,w)||CGRectGetMaxY(tabs.contentLayoutGuide.layoutFrame)<CGRectGetMaxY(safe)-4||
-           !MCDStandaloneModel(tabs)){
-            MCDRestoreStandalone();MCDStandaloneFailed=YES;MCDStandaloneFinding=@"系统未释放原底栏空间，已回退";return NO;
+        Class<MCDSwiftNativeTabsBridge> factory=(Class<MCDSwiftNativeTabsBridge>)NSClassFromString(@"MCDSwiftNativeTabsHost");
+        if(!factory||![factory respondsToSelector:@selector(createWithTitles:symbols:indexes:selected:onSelect:)]){
+            MCDStandaloneFail(@"SwiftUI 承载模块不可用");return NO;
         }
-        // Reserve only the new floating bar's space for tappable/scrollable
-        // content; use the window safe area independently for its frame.
-        MCDStandaloneAppliedInsets=MCDStandaloneOriginalInsets;
-        MCDStandaloneAppliedInsets.bottom+=CGRectGetHeight(f)+14;
-        tabs.additionalSafeAreaInsets=MCDStandaloneAppliedInsets;MCDStandaloneOwnsInsets=YES;
-        UIGlassEffect *effect=[UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
-        effect.interactive=YES;
-        MCDStandalonePanel=[[UIVisualEffectView alloc] initWithEffect:effect];
-        MCDStandalonePanel.cornerConfiguration=[UICornerConfiguration capsuleConfiguration];
-        if(!MCDStandaloneActions)MCDStandaloneActions=[MCDStandaloneTarget new];
-        NSMutableArray *buttons=[NSMutableArray array];
-        for(NSUInteger slot=0;slot<MCDStandaloneIndexes.count;slot++){
-            UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
-            button.tag=MCDStandaloneIndexes[slot].integerValue;button.accessibilityLabel=MCDStandaloneTitles[slot];
-            [button addTarget:MCDStandaloneActions action:@selector(select:) forControlEvents:UIControlEventTouchUpInside];
-            [MCDStandalonePanel.contentView addSubview:button];[buttons addObject:button];
+        UIViewController *host=[factory createWithTitles:titles symbols:symbols indexes:indexes selected:tabs.selectedIndex onSelect:^(NSInteger index){MCDStandaloneHandleSelection(index);}];
+        if(!host||![host.view isKindOfClass:UIControl.class]||![host respondsToSelector:@selector(nativeTabBarView)]||![host respondsToSelector:@selector(setSelectedIndex:)]){
+            MCDStandaloneFail(@"SwiftUI 承载控制器验证失败");return NO;
         }
-        MCDStandaloneButtons=[buttons copy];MCDStandaloneHome=buttons.firstObject;MCDStandaloneMine=buttons.lastObject;
-        MCDStandaloneMine.accessibilityHint=@"长按打开插件设置";
-        [tabs.view addSubview:MCDStandalonePanel];MCDStandaloneLayout(w,tabs);MCDStandaloneSelection(tabs);
-        [tabs.view layoutIfNeeded];
-        if(!MCDStandaloneContext(w,top)){
-            MCDRestoreStandalone();MCDStandaloneFailed=YES;MCDStandaloneFinding=@"独立按钮命中验证失败，已回退";return NO;
-        }
-        MCDStandaloneFinding=[NSString stringWithFormat:@"已替换原底栏 · %lu项原生导航待真机验证",(unsigned long)MCDStandaloneButtons.count];return YES;
+        MCDStandaloneHost=(UIViewController<MCDSwiftNativeTabsBridge> *)host;
+        MCDStandalonePanel=(UIControl *)host.view;MCDStandalonePanel.frame=f;MCDStandalonePanel.hidden=YES;
+        MCDStandalonePending=YES;MCDStandaloneApplying=YES;
+        [tabs addChildViewController:host];[tabs.view addSubview:host.view];[host didMoveToParentViewController:tabs];[host.view layoutIfNeeded];
+        MCDStandaloneFinding=@"正在安装 SwiftUI 原生 TabView";
+        NSUInteger g=++MCDStandaloneGeneration;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneFinishInstall(g,8);});
+        return YES;
     }
-    MCDStandaloneFinding=@"系统不支持原生玻璃";return NO;
+    MCDStandaloneFinding=@"系统不支持 SwiftUI 原生玻璃";return NO;
 }

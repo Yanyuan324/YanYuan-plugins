@@ -142,6 +142,89 @@ static NSDictionary *MCDBadgeRouteProbe(UIWindow *w,UIViewController *top) {
     MCDBadgeProbeSawList=list;
     return data;
 }
+// Optional, session-only observation of four already verified selectors.
+// No private method is called by us; each original implementation is
+// forwarded exactly once. Only types and session-local identity numbers
+// are logged, never arbitrary properties, object pointers or credentials.
+typedef struct {Class cls;SEL sel;Method method;IMP original;IMP observer;} MCDBadgeRouteHook;
+static MCDBadgeRouteHook MCDBadgeHooks[4];
+static NSMutableArray<NSDictionary *> *MCDBadgeEvents;
+static NSMapTable<id,NSNumber *> *MCDBadgeEventIdentities;
+static NSUInteger MCDBadgeIdentitySerial=0;
+static NSNumber *MCDBadgeObjectIdentity(id object){
+    if(!object)return @0;
+    NSNumber *known=[MCDBadgeEventIdentities objectForKey:object];
+    if(!known){known=@(++MCDBadgeIdentitySerial);[MCDBadgeEventIdentities setObject:known forKey:object];}
+    return known;
+}
+static void MCDBadgeRouteRecord(NSUInteger slot,id receiver,id argument){
+    if(!MCDBadgeRouteProbeEnabled||!MCDArmed||![NSThread isMainThread]||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||MCDBadgeEvents.count>=40)return;
+    MCDBadgeRouteHook hook=MCDBadgeHooks[slot];
+    if(!hook.cls||object_getClass(receiver)!=hook.cls)return;
+    NSMutableDictionary *event=[@{@"selector":NSStringFromSelector(hook.sel)?:@"",
+        @"receiverClass":NSStringFromClass(hook.cls)?:@"",@"receiverId":MCDBadgeObjectIdentity(receiver),
+        @"argumentClass":argument?NSStringFromClass([argument class]):@"nil",@"argumentId":MCDBadgeObjectIdentity(argument)} mutableCopy];
+    if(slot==0&&[receiver isKindOfClass:UIView.class]&&[argument isKindOfClass:UIButton.class]){
+        UIView *card=receiver;NSString *name=nil,*date=nil;
+        if(MCDInside(argument,card)&&fabs(card.bounds.size.width-123)<8&&fabs(card.bounds.size.height-162)<8){
+            for(UIView *v in card.subviews){
+                if([v isKindOfClass:UILabel.class]&&fabs(CGRectGetMinY(v.frame)-126)<7)name=MCDBadgeSafeName(MCDTitle(v));
+                if([v isMemberOfClass:UIView.class])for(UIView *child in v.subviews)
+                    if([child isKindOfClass:UILabel.class]&&MCDBadgeLit(MCDTitle(child)))date=MCDTitle(child);
+            }
+            if(name.length&&date.length){event[@"visibleBadgeName"]=name;event[@"visibleLitDate"]=date;}
+        }
+    }
+    [MCDBadgeEvents addObject:event];
+}
+static void MCDBadgeRouteForward(NSUInteger slot,id receiver,SEL cmd,id argument){
+    IMP original=MCDBadgeHooks[slot].original;
+    @try {MCDBadgeRouteRecord(slot,receiver,argument);} @catch(__unused NSException *error){}
+    if(original)((void(*)(id,SEL,id))original)(receiver,cmd,argument);
+}
+static void MCDBadgeButtonObserve(id a,SEL b,id c){MCDBadgeRouteForward(0,a,b,c);}
+static void MCDBadgeTapObserve(id a,SEL b,id c){MCDBadgeRouteForward(1,a,b,c);}
+static void MCDBadgeDataObserve(id a,SEL b,id c){MCDBadgeRouteForward(2,a,b,c);}
+static void MCDBadgeBindObserve(id a,SEL b,id c){MCDBadgeRouteForward(3,a,b,c);}
+static void MCDBadgeRouteObservationStop(void){
+    for(NSUInteger i=0;i<4;i++){
+        MCDBadgeRouteHook hook=MCDBadgeHooks[i];
+        if(hook.method&&hook.original&&method_getImplementation(hook.method)==hook.observer)
+            method_setImplementation(hook.method,hook.original);
+        // Keep originals if another observer has chained ours; never drop a
+        // forwarded action after uninstall. Disabled diagnostics do not log.
+    }
+}
+static void MCDBadgeRouteObservationStart(void){
+    MCDBadgeRouteObservationStop();
+    MCDBadgeEvents=[NSMutableArray array];
+    MCDBadgeEventIdentities=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory];
+    MCDBadgeIdentitySerial=0;
+    NSString *classes[]={@"MCDBadgeLibraryInfoView",@"MCDBadgeViewController",@"MCDBadgeDetailViewController",@"MCDBadgeDetailViewController"};
+    NSString *selectors[]={@"buttonClick:",@"handleBadgeTap:",@"setData:",@"bindModel:"};
+    IMP observers[]={(IMP)MCDBadgeButtonObserve,(IMP)MCDBadgeTapObserve,(IMP)MCDBadgeDataObserve,(IMP)MCDBadgeBindObserve};
+    for(NSUInteger i=0;i<4;i++){
+        Class cls=NSClassFromString(classes[i]);SEL sel=NSSelectorFromString(selectors[i]);
+        if(!cls)continue;
+        // Only hook a method declared by the exact app class (not inherited).
+        unsigned count=0;Method *methods=class_copyMethodList(cls,&count);Method own=NULL;
+        for(unsigned j=0;j<count;j++)if(method_getName(methods[j])==sel){own=methods[j];break;}free(methods);
+        if(!own||method_getNumberOfArguments(own)!=3)continue;
+        char returnType[16]={0},argumentType[32]={0};
+        method_getReturnType(own,returnType,sizeof(returnType));
+        method_getArgumentType(own,2,argumentType,sizeof(argumentType));
+        if(returnType[0]!='v'||argumentType[0]!='@'){
+            [MCDBadgeEvents addObject:@{@"selector":selectors[i],@"receiverClass":classes[i],@"status":@"signature_not_observed"}];continue;
+        }
+        IMP current=method_getImplementation(own);
+        if(!current||current==observers[i]||(MCDBadgeHooks[i].original&&current!=MCDBadgeHooks[i].original))continue;
+        MCDBadgeHooks[i]=(MCDBadgeRouteHook){cls,sel,own,current,observers[i]};
+        method_setImplementation(own,observers[i]);
+        [MCDBadgeEvents addObject:@{@"selector":selectors[i],@"receiverClass":classes[i],@"status":@"observer_installed"}];
+    }
+}
+static NSArray *MCDBadgeRouteObservationEvents(void){return [MCDBadgeEvents copy]?:@[];}
 static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,BOOL *changed) {
     if(!v||depth>28||!*budget||!MCDLive(v,w)||MCDSkipText(v)||MCDBadgeCache.count>=MCDBadgeLimit)return;--*budget;
     if([v isKindOfClass:UITableViewCell.class]){
