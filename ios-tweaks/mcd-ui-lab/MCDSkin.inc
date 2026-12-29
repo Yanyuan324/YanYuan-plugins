@@ -76,14 +76,32 @@ static BOOL MCDSaveCurrentSkin(NSArray *targets){
 }
 static void MCDApplySkin(UIWindow *w,UIViewController *top){
     if(!MCDSkinEnabled&&!MCDSkinCapturePending){MCDRestoreSkin();return;}
+    UITabBarController *tabs=MCDEntryContext(w,top);
+    if(!tabs||tabs.selectedIndex!=0){MCDRestoreSkin();return;}
+    BOOL offlineCandidate=tabs.viewControllers.count==4 && MCDHomeState(w,top,NO);
     NSArray *targets=MCDSkinTargets(w,top);
-    if(!targets){MCDRestoreSkin();return;}
-    if(MCDSkinCapturePending && MCDTabs(top).viewControllers.count==4 && MCDNativeRow(w,top).firstObject.count==4){
-        MCDRestoreSkin();MCDSkinCapturePending=NO;
-        if(MCDSaveCurrentSkin(targets)){MCDSkinEnabled=YES;MCDSkinFinding=@"已保存当前首页图像，联网后可使用";MCDSavePreferences();}
-        else {MCDSkinFinding=@"未能保存内置图像，请在默认首页重试";MCDSavePreferences();}
+    if(MCDSkinCapturePending){
+        // The user armed a capture and opened the offline default homepage.
+        // Never paint cached images before the new capture has finished.
+        MCDRestoreSkin();
+        if(!offlineCandidate){MCDSkinFinding=@"等待离线四项底栏的默认首页";return;}
+        if(!targets){MCDSkinFinding=@"已识别四项首页，未匹配到默认皮肤的图像控件";return;}
+        MCDSkinCapturePending=NO;
+        if(MCDSaveCurrentSkin(targets)){
+            MCDSkinEnabled=YES;MCDSkinFinding=@"已保存当前首页图像，联网后可使用";MCDSavePreferences();
+            UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"默认首页皮肤已保存" message:@"恢复联网后将使用刚刚保存的图像。"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [notice addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if(MCDDiagnosticPresenter(w)==top&&!top.presentedViewController)
+                    [top presentViewController:notice animated:YES completion:nil];
+            });
+            return;
+        }
+        MCDSkinFinding=@"已找到控件，但图像保存失败，请重试";MCDSavePreferences();return;
     }
-    if(!MCDSkinEnabled)return;MCDLoadSkin();if(MCDSkinImages.count!=3)return;
+    if(!targets){MCDRestoreSkin();if(MCDSkinEnabled)MCDSkinFinding=@"未匹配到当前首页皮肤控件";return;}
+    if(!MCDSkinEnabled)return;MCDLoadSkin();if(MCDSkinImages.count!=3){MCDSkinFinding=@"尚未保存默认图片，请先执行离线采集";return;}
     if(!MCDSkinOriginals){MCDSkinOriginals=[NSMapTable weakToStrongObjectsMapTable];MCDSkinReplacements=[NSMapTable weakToStrongObjectsMapTable];}
     for(UIImageView *old in MCDSkinOriginals.keyEnumerator.allObjects)if(![targets containsObject:old]){
         id r=[MCDSkinReplacements objectForKey:old],o=[MCDSkinOriginals objectForKey:old];

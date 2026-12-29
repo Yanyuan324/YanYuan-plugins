@@ -21,7 +21,7 @@ static CGRect MCDGlassFrame(UITabBar *bar) {
                       MAX(0,CGRectGetWidth(bounds)-20),height);
 }
 static void MCDApplyGlass(UIWindow *w,UIViewController *top) {
-    if(!MCDGlassEnabled||!w||!top){MCDRestoreGlass();return;}
+    if(!MCDGlassEnabled||!w||!top){MCDRestoreGlass();if(!MCDGlassEnabled)MCDGlassFinding=@"未开启";return;}
     UITabBar *bar=MCDTabs(top).tabBar;
     if(!MCDLive(bar,w)||![bar isMemberOfClass:UITabBar.class]){MCDRestoreGlass();return;}
     if(MCDGlassView && MCDGlassBar==bar && MCDGlassView.superview==bar &&

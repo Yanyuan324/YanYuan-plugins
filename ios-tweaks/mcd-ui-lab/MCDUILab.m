@@ -1074,7 +1074,8 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
 - (BOOL)respondsToSelector:(SEL)selector { return [super respondsToSelector:selector] || [self.original respondsToSelector:selector]; }
 - (id)forwardingTargetForSelector:(SEL)selector { return [self.original respondsToSelector:selector]?self.original:[super forwardingTargetForSelector:selector]; }
 - (BOOL)validFor:(UITableView *)table {
-    return !self.invalid && self.original && self.source && table==self.table && table.delegate==self &&
+    return UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
+        !self.invalid && self.original && self.source && table==self.table && table.delegate==self &&
         table.dataSource==self.source && self.tabs && (self.tabs.viewControllers.count==4||self.tabs.viewControllers.count==5) && self.tabs.selectedIndex==self.tabs.viewControllers.count-1 &&
         [MCDTableSignature(table) isEqualToArray:self.signature];
 }
@@ -1104,6 +1105,7 @@ static BOOL MCDUpdatingHeights=NO;
 #include "MCDMyPair.inc"
 #include "MCDGlass.inc"
 static void MCDSavePreferences(void);
+static UITabBarController *MCDEntryContext(UIWindow *w,UIViewController *top);
 #include "MCDSkin.inc"
 static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     if (!MCDMyEnabled.count || !MCDIsMine(top)) { MCDRestoreMy(); return; }
@@ -1409,6 +1411,12 @@ static void MCDRefreshBinding(void) {
         MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs(); MCDRestoreGlass(); MCDRestoreSkin();
         MCDDetachMine();MCDRemoveRecovery();return;
     }
+    BOOL safeRoot=MCDEntryContext(w,top)!=nil;
+    if(!safeRoot){
+        MCDModuleContextFinding=@"等待安全的首页/我的根页面";
+        MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();
+        MCDDetachMine();MCDRemoveRecovery();return;
+    }
     if(MCDPreviewRow&&(!MCDTwoTabEnabled||!MCDPreviewValid(w,top))){
         BOOL balanced=MCDTabPreviewBalanced,compact=MCDTabPreviewCompact;
         BOOL sameRoot=MCDEntryContext(w,top)!=nil&&MCDTabs(top).tabBar==MCDPreviewBar;
@@ -1429,8 +1437,7 @@ static void MCDRefreshBinding(void) {
         MCDRestoreTabs();
         if(MCDTwoTabEnabled)MCDTabFinding=@"原生完整底栏未匹配，保留设置等待重试";
     }
-    BOOL safeRoot=MCDEntryContext(w,top)!=nil;
-    if(safeRoot){
+    {
         MCDModuleContextFinding=@"首页/我的根页面已识别；功能独立匹配";
         MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDApplyMy(w,top);MCDApplyGlass(w,top);MCDApplySkin(w,top);
         if(MCDTabs(top).selectedIndex==0){
@@ -1439,9 +1446,6 @@ static void MCDRefreshBinding(void) {
                 MCDMarketingApplied?@"已隐藏":(MCDMarketingEnabled?@"等待匹配":@"关闭"),
                 MCDYellowApplied?@"已隐藏":(MCDYellowEnabled?@"等待匹配":@"关闭")];
         }
-    }else{
-        MCDModuleContextFinding=@"等待安全的首页/我的根页面";
-        MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();
     }
     // Bind after layout work, even if full-row validation failed.
     UIControl *mine=MCDIndependentMine(w,top);
@@ -1485,7 +1489,9 @@ __attribute__((constructor)) static void MCDStart(void) {
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); [MCDBindingTimer invalidate]; MCDBindingTimer=nil; MCDDetachMine(); MCDPanel.hidden=YES; }];
+                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
+                    if(MCDMyDelegate.table){if(!MCDPendingHeightTables)MCDPendingHeightTables=[NSHashTable weakObjectsHashTable];[MCDPendingHeightTables addObject:MCDMyDelegate.table];}
+                    MCDDetachMine(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDRefreshBinding(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue

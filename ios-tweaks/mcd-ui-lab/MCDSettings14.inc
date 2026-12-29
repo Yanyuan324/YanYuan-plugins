@@ -16,6 +16,8 @@ static void MCDLoadPreferences(void){
     MCDShortcutsEnabled=MCDPreferenceFlag(d,@"homeShortcuts");MCDMarketingEnabled=MCDPreferenceFlag(d,@"homeMarketing");MCDYellowEnabled=MCDPreferenceFlag(d,@"homeYellow");
     MCDTwoTabEnabled=MCDPreferenceFlag(d,@"tabsHide");MCDTabBalanceEnabled=MCDTwoTabEnabled&&MCDPreferenceFlag(d,@"tabsBalance");MCDGlassEnabled=MCDPreferenceFlag(d,@"glass");
     MCDBadgeShowcaseEnabled=MCDPreferenceFlag(d,@"badgeShowcase");MCDSkinEnabled=MCDPreferenceFlag(d,@"skin");MCDSkinCapturePending=MCDPreferenceFlag(d,@"skinPending");
+    if(MCDSkinCapturePending)MCDSkinFinding=@"等待离线四项底栏的默认首页";
+    else MCDLoadSkin();
     MCDMyEnabled=[NSMutableIndexSet indexSet];id list=d[@"my"];
     if([list isKindOfClass:NSArray.class])for(id x in list)if([x isKindOfClass:NSNumber.class]&&[x integerValue]>=0&&[x unsignedIntegerValue]<=17)[MCDMyEnabled addIndex:[x unsignedIntegerValue]];
 }
@@ -26,7 +28,7 @@ static void MCDSuspendAll(void){
 static void MCDResetAll(void){
     MCDMarketingEnabled=NO;MCDYellowEnabled=NO;MCDShortcutsEnabled=NO;MCDTwoTabEnabled=NO;MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";
     MCDGlassEnabled=NO;MCDBadgeShowcaseEnabled=NO;MCDSkinEnabled=NO;MCDSkinCapturePending=NO;
-    [MCDMyEnabled removeAllIndexes];MCDSuspendAll();MCDSavePreferences();MCDLastFinding=@"已还原";MCDTabFinding=@"未开启";
+    [MCDMyEnabled removeAllIndexes];MCDSuspendAll();MCDSavePreferences();MCDLastFinding=@"已还原";MCDTabFinding=@"未开启";MCDGlassFinding=@"未开启";MCDHomeStatus=@"已全部还原";
 }
 @interface MCDLab14Settings : UITableViewController
 @end
@@ -58,7 +60,7 @@ static void MCDResetAll(void){
     else if(tag==4){MCDTwoTabEnabled=on;if(!on){MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";MCDRestoreTabs();MCDTabFinding=@"未开启";}[self.tableView reloadData];}
     else if(tag==5){MCDTabBalanceEnabled=on;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";if(on)MCDTwoTabEnabled=YES;MCDRestoreTabs();[self.tableView reloadData];}
     else if(tag==6){MCDBadgeShowcaseEnabled=on;if(!on)MCDRestoreBadgePreview();}
-    else if(tag==7){MCDGlassEnabled=on;if(!on)MCDRestoreGlass();}
+    else if(tag==7){MCDGlassEnabled=on;if(!on){MCDRestoreGlass();MCDGlassFinding=@"未开启";}}
     else if(tag==8){MCDSkinEnabled=on;if(!on){MCDSkinCapturePending=NO;MCDRestoreSkin();}}
     else if(tag>=100&&tag<=117){
         if(!MCDMyEnabled)MCDMyEnabled=[NSMutableIndexSet indexSet];NSUInteger kind=(NSUInteger)(tag-100);
