@@ -13,17 +13,17 @@ static CFAbsoluteTime MCDPairRetryAfter=0;
 static NSString *MCDMyPairFinding=@"订单／收藏单项等待匹配";
 static BOOL MCDPairPointEqual(CGPoint a,CGPoint b){return fabs(a.x-b.x)<1&&fabs(a.y-b.y)<1;}
 static BOOL MCDPairRectEqual(CGRect a,CGRect b){return MCDPairPointEqual(a.origin,b.origin)&&fabs(a.size.width-b.size.width)<1&&fabs(a.size.height-b.size.height)<1;}
-static BOOL MCDPairIdentity(UIView *v){return CGAffineTransformIsIdentity(v.transform)&&MCDPairPointEqual(v.layer.anchorPoint,CGPointMake(.5,.5));}
+static BOOL MCDPairAnchor(UIView *v){return fabs(v.layer.anchorPoint.x-.5)<.001&&fabs(v.layer.anchorPoint.y-.5)<.001;}
+static BOOL MCDPairIdentity(UIView *v){return CGAffineTransformIsIdentity(v.transform)&&MCDPairAnchor(v);}
 static void MCDRestoreMyPair(void){
     for(NSUInteger i=0;i<MCDPairChangedViews.count;i++){
         UIView *v=MCDPairChangedViews[i];UIView *parent=i==0?MCDPairParent:MCDPairExpanded;
-        if(v.superview!=parent)continue;
         CGAffineTransform owned=[MCDPairTransforms[i] CGAffineTransformValue];
         if(CGAffineTransformEqualToTransform(v.transform,owned)){
             // Undo the transform we own, but do not replace unknown bounds.
             v.transform=CGAffineTransformIdentity;
         }
-        if(MCDPairRectEqual(v.bounds,[MCDPairBounds[i] CGRectValue])&&MCDPairPointEqual(v.center,[MCDPairNewCenters[i] CGPointValue]))
+        if(v.superview==parent&&MCDPairRectEqual(v.bounds,[MCDPairBounds[i] CGRectValue])&&MCDPairPointEqual(v.center,[MCDPairNewCenters[i] CGPointValue]))
             v.center=[MCDPairOldCenters[i] CGPointValue];
     }
     if(MCDPairDivider.superview==MCDPairExpanded&&MCDPairDivider.hidden)MCDPairDivider.hidden=MCDPairDividerWasHidden;
@@ -45,7 +45,7 @@ static BOOL MCDPairValid(UIWindow *w){
         UIView *v=MCDPairChangedViews[i];UIView *parent=i==0?MCDPairParent:MCDPairExpanded;
         CGAffineTransform owned=[MCDPairTransforms[i] CGAffineTransformValue];
         if(v.superview!=parent||!MCDPairRectEqual(v.bounds,[MCDPairBounds[i] CGRectValue])||
-           !MCDPairPointEqual(v.layer.anchorPoint,CGPointMake(.5,.5))||
+           !MCDPairAnchor(v)||
            (!CGAffineTransformIsIdentity(v.transform)&&!CGAffineTransformEqualToTransform(v.transform,owned))||
            (!MCDPairPointEqual(v.center,[MCDPairOldCenters[i] CGPointValue])&&!MCDPairPointEqual(v.center,[MCDPairNewCenters[i] CGPointValue])))return NO;
     }

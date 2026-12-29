@@ -27,6 +27,10 @@ for signature in (
     assert not any(name in body for name in ("MCDTableSignature","numberOfRows","numberOfSections","visibleCells","beginUpdates","endUpdates")), signature
 print("Row callback recursion guard passed")
 PY
+ad_test="$(mktemp -t mcd-ad-policy)"
+trap 'rm -f "$ad_test"' EXIT
+cc -std=c11 -Wall -Wextra -Werror test_ad_policy.c -o "$ad_test"
+"$ad_test"
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }

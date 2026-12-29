@@ -16,6 +16,8 @@
 #error Define MCD_TARGET_BUILD with the authorized exact app build.
 #endif
 
+#include "MCDAdFilter.inc"
+
 static BOOL MCDSkipText(UIView *v);
 
 static MCDTabKind MCDKind(NSString *title) {
@@ -1636,6 +1638,9 @@ __attribute__((constructor)) static void MCDStart(void) {
         NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
         if (![bundle isEqualToString:@MCD_TARGET_BUNDLE_ID] || ![version isEqualToString:@MCD_TARGET_VERSION] ||
             ![build isEqualToString:@MCD_TARGET_BUILD]) return;
+        id adPrefs=[NSUserDefaults.standardUserDefaults objectForKey:MCDPreferenceKey];
+        MCDAdLoad([adPrefs isKindOfClass:NSDictionary.class]?adPrefs:@{});
+        MCDAdInstall();
         dispatch_async(dispatch_get_main_queue(), ^{
             NSFileManager *fm=NSFileManager.defaultManager;
             for (NSString *name in [fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil]) {
