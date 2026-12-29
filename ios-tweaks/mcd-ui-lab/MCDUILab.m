@@ -958,15 +958,32 @@ static __weak UITableView *MCDMyBottomFillTable;
 static void MCDRestoreMyBottomFill(void){
     [MCDMyBottomFill removeFromSuperview];MCDMyBottomFill=nil;MCDMyBottomFillTable=nil;
 }
+static CGRect MCDMyBottomFillRect(UITableView *table){
+    // Geometry only. No row counts, data source callbacks, or layout calls.
+    CGRect bounds=table.bounds;CGFloat end=table.contentSize.height,visibleBottom=CGRectGetMaxY(bounds);
+    if(!isfinite(end)||!isfinite(visibleBottom)||end<=0||visibleBottom<=end+1)return CGRectZero;
+    if(table.tableFooterView&&CGRectGetHeight(table.tableFooterView.frame)>1)
+        end=MAX(end,CGRectGetMaxY(table.tableFooterView.frame));
+    if(visibleBottom<=end+1)return CGRectZero;
+    return CGRectMake(CGRectGetMinX(bounds),end,CGRectGetWidth(bounds),visibleBottom-end);
+}
+static void MCDRefreshMyBottomFillGeometry(UITableView *table){
+    // Called after the scoped original layoutSubviews returns, including
+    // app-switcher layout. No new/remove subviews or UITableView updates here.
+    if(!table||table!=MCDMyBottomFillTable||MCDMyBottomFill.superview!=table)return;
+    CGRect f=MCDMyBottomFillRect(table);
+    BOOL hide=CGRectIsEmpty(f);
+    if(MCDMyBottomFill.hidden!=hide)MCDMyBottomFill.hidden=hide;
+    if(!hide&&!CGRectEqualToRect(MCDMyBottomFill.frame,f))MCDMyBottomFill.frame=f;
+}
 static void MCDApplyMyBottomFill(UITableView *table){
     if(!table||!table.window||!table.visibleCells.count){MCDRestoreMyBottomFill();return;}
-    // Only paint beyond actual scroll content, behind all existing cells.
-    CGRect bounds=table.bounds;CGFloat end=table.contentSize.height,visibleBottom=CGRectGetMaxY(bounds);
-    if(!isfinite(end)||end<=0||visibleBottom<=end+1){MCDRestoreMyBottomFill();return;}
-    if(table.tableFooterView&&CGRectGetHeight(table.tableFooterView.frame)>1){
-        end=MAX(end,CGRectGetMaxY(table.tableFooterView.frame));
+    CGRect f=MCDMyBottomFillRect(table);
+    if(CGRectIsEmpty(f)){
+        if(MCDMyBottomFillTable==table)MCDRefreshMyBottomFillGeometry(table);
+        else MCDRestoreMyBottomFill();
+        return;
     }
-    if(visibleBottom<=end+1){MCDRestoreMyBottomFill();return;}
     if(MCDMyBottomFillTable!=table||MCDMyBottomFill.superview!=table){
         MCDRestoreMyBottomFill();MCDMyBottomFill=[UIView new];
         MCDMyBottomFill.backgroundColor=UIColor.whiteColor;
@@ -975,7 +992,7 @@ static void MCDApplyMyBottomFill(UITableView *table){
         else [table insertSubview:MCDMyBottomFill atIndex:0];
         MCDMyBottomFillTable=table;
     }
-    MCDMyBottomFill.frame=CGRectMake(CGRectGetMinX(bounds),end,CGRectGetWidth(bounds),visibleBottom-end);
+    MCDRefreshMyBottomFillGeometry(table);
 }
 static void MCDRestoreMy(void) {
     MCDStopMyCollapse(); MCDRestoreBadgePreview(); MCDRestoreMyPair();MCDRestoreMyBottomFill();
@@ -1115,6 +1132,7 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
 @property(nonatomic,copy) NSArray<NSNumber *> *signature;
 @property(nonatomic,copy) NSSet<NSIndexPath *> *hiddenPaths;
 @property(nonatomic) BOOL invalid;
+- (BOOL)validForGeometryCallbacks:(UITableView *)table;
 - (BOOL)validForCallbacks:(UITableView *)table;
 - (BOOL)validFor:(UITableView *)table;
 @end
@@ -1124,10 +1142,14 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
 // UIKit calls these delegate methods while building its internal row data.
 // Never query table.numberOfSections/numberOfRows here: the crash log showed
 // that doing so re-enters estimatedHeightForRow and exhausts the stack.
-- (BOOL)validForCallbacks:(UITableView *)table {
-    return UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
-        !self.invalid && self.original && self.source && table==self.table && table.delegate==self &&
+- (BOOL)validForGeometryCallbacks:(UITableView *)table {
+    // Read-only known heights stay stable during a system snapshot. The
+    // foreground mutation/selection checks are separate and remain active-only.
+    return !self.invalid && self.original && self.source && table==self.table && table.delegate==self &&
         table.dataSource==self.source && self.tabs && (self.tabs.viewControllers.count==4||self.tabs.viewControllers.count==5) && self.tabs.selectedIndex==self.tabs.viewControllers.count-1;
+}
+- (BOOL)validForCallbacks:(UITableView *)table {
+    return UIApplication.sharedApplication.applicationState==UIApplicationStateActive && [self validForGeometryCallbacks:table];
 }
 // This full validation is only for the external foreground refresh, never
 // called by row-height/estimated-height/selection delegate callbacks.
@@ -1135,11 +1157,11 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
     return [self validForCallbacks:table]&&[MCDTableSignature(table) isEqualToArray:self.signature];
 }
 - (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)path {
-    if([self validForCallbacks:table] && [self.hiddenPaths containsObject:path])return 0.01;
+    if([self validForGeometryCallbacks:table] && [self.hiddenPaths containsObject:path])return 0.01;
     return [self.original respondsToSelector:_cmd]?[self.original tableView:table heightForRowAtIndexPath:path]:table.rowHeight;
 }
 - (CGFloat)tableView:(UITableView *)table estimatedHeightForRowAtIndexPath:(NSIndexPath *)path {
-    if([self validForCallbacks:table] && [self.hiddenPaths containsObject:path])return 0.01;
+    if([self validForGeometryCallbacks:table] && [self.hiddenPaths containsObject:path])return 0.01;
     if([self.original respondsToSelector:_cmd])return [self.original tableView:table estimatedHeightForRowAtIndexPath:path];
     return table.estimatedRowHeight;
 }
@@ -1524,7 +1546,7 @@ static void MCDRefreshBinding(void) {
         MCDDetachMine();MCDRemoveRecovery();return;
     }
     if(MCDStandalonePanel&&!MCDStandalonePending&&!MCDStandaloneApplying&&MCDStandaloneSafeRoot(w,top)&&!MCDStandaloneRepair(w,top)){
-        MCDStandaloneFailed=YES;MCDStandaloneFinding=@"SwiftUI 底栏重绑定失败，暂恢复原栏";
+        MCDStandaloneFailed=YES;MCDStandaloneFinding=[NSString stringWithFormat:@"玻璃栏重绑定失败：%@",MCDStandaloneRepairDetail];
         MCDRestoreStandalone();
     }
     if(MCDSkinCapturePending)MCDCaptureSkinPending(w,top);
@@ -1538,7 +1560,7 @@ static void MCDRefreshBinding(void) {
         MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();MCDRestoreStandalone();
         MCDDetachMine();if(!MCDEntryTarget)MCDEntryTarget=[MCDLab12Entry new];MCDRefreshRecovery(w,top,nil);return;
     }
-    BOOL standalone=MCDStandaloneEnabled&&MCDApplyStandalone(w,top);
+    BOOL standalone=MCDStandaloneEnabled&&(MCDStandalonePanel||MCDStandaloneOwnsHidden)&&MCDApplyStandalone(w,top);
     // Initial preparation leaves the native compact bar available; after
     // committing, keep it untouched while a selection is being rebound.
     if(MCDStandaloneApplying&&!MCDStandalonePending&&MCDStandalonePanel)standalone=YES;
@@ -1564,6 +1586,10 @@ static void MCDRefreshBinding(void) {
         if(MCDTwoTabEnabled)MCDTabFinding=@"原生完整底栏未匹配，保留设置等待重试";
     }
     }
+    // New installation is after native fallback repair on this same pass,
+    // not before the existing compact row has been revalidated/reapplied.
+    if(MCDStandaloneEnabled&&!MCDStandalonePanel&&!MCDStandaloneOwnsHidden&&!MCDStandaloneFailed)
+        standalone=MCDApplyStandalone(w,top);
     {
         MCDModuleContextFinding=@"首页/我的根页面已识别；功能独立匹配";
         MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDApplyMy(w,top);if(!standalone)MCDApplyGlass(w,top);MCDApplySkin(w,top);

@@ -27,6 +27,12 @@ static void MCDScopedInvalidate(UITableView *table) {
     }
 }
 static IMP MCDBaseTableIMP(SEL cmd){return class_getMethodImplementation(UITableView.class,cmd);}
+static void MCDScopedLayout(UITableView *t,SEL cmd){
+    ((void(*)(id,SEL))MCDBaseTableIMP(cmd))(t,cmd);
+    // Update only the already-owned inert background after UIKit layout.
+    // Never trigger beginUpdates/reloadData, row queries or delegate changes.
+    if(MCDMyDelegate.table==t&&t.delegate==MCDMyDelegate)MCDRefreshMyBottomFillGeometry(t);
+}
 static void MCDScopedNoArg(UITableView *t,SEL cmd){MCDScopedInvalidate(t);((void(*)(id,SEL))MCDBaseTableIMP(cmd))(t,cmd);}
 static void MCDScopedObject(UITableView *t,SEL cmd,id obj){MCDScopedInvalidate(t);((void(*)(id,SEL,id))MCDBaseTableIMP(cmd))(t,cmd,obj);}
 static void MCDScopedAnimated(UITableView *t,SEL cmd,id paths,UITableViewRowAnimation anim){MCDScopedInvalidate(t);((void(*)(id,SEL,id,UITableViewRowAnimation))MCDBaseTableIMP(cmd))(t,cmd,paths,anim);}
@@ -42,7 +48,7 @@ static BOOL MCDInstallScopedObservation(UITableView *table) {
     if(!MCDScopedTableClass){
         Class cls=objc_allocateClassPair(UITableView.class,"MCDLab14ScopedMyTable",0);
         if(!cls)return NO;
-        BOOL ok=YES;
+        BOOL ok=MCDAddScopedMethod(cls,@selector(layoutSubviews),(IMP)MCDScopedLayout);
         for(NSString *name in @[@"reloadData"])ok &= MCDAddScopedMethod(cls,NSSelectorFromString(name),(IMP)MCDScopedNoArg);
         for(NSString *name in @[@"setDataSource:",@"reconfigureRowsAtIndexPaths:"])ok &= MCDAddScopedMethod(cls,NSSelectorFromString(name),(IMP)MCDScopedObject);
         for(NSString *name in @[@"reloadRowsAtIndexPaths:withRowAnimation:",@"insertRowsAtIndexPaths:withRowAnimation:",@"deleteRowsAtIndexPaths:withRowAnimation:",

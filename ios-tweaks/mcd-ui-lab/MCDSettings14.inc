@@ -39,7 +39,7 @@ static void MCDResetAll(void){
 @end
 @implementation MCDLab14Settings
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"麦当劳 UI 实验 20：共享槽位与独立承载";
+    [super viewDidLoad];self.title=@"麦当劳 UI 实验 21：独立系统玻璃与白底";
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeSettings)];
     self.tableView.rowHeight=52;
 }
@@ -81,8 +81,8 @@ static void MCDResetAll(void){
     MCDSavePreferences();
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path{
-    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD20"];
-    if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD20"];
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD21"];
+    if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD21"];
     cell.textLabel.textColor=UIColor.labelColor;cell.textLabel.font=[UIFont systemFontOfSize:16];cell.accessoryView=nil;
     cell.selectionStyle=UITableViewCellSelectionStyleNone;cell.accessoryType=UITableViewCellAccessoryNone;
     NSString *title=nil;BOOL on=NO;NSInteger tag=0;

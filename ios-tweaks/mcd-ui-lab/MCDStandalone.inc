@@ -1,4 +1,4 @@
-// V20: share the verified native row, never attach a child to the app tab controller.
+// V21: real SwiftUI glassEffect surface directly, original tab navigation stays intact.
 // Display all verified original tabs, or only Home/Mine when simplification is requested.
 // Never replace the controller, data source, delegate, or original items.
 static __weak UITabBarController *MCDStandaloneOwner;
@@ -226,32 +226,47 @@ static void MCDStandaloneFail(NSString *reason){
     MCDRestoreStandalone();MCDStandaloneFailed=YES;MCDStandaloneFinding=reason;
     dispatch_async(dispatch_get_main_queue(),^{MCDRefreshBinding();});
 }
+static NSString *MCDStandaloneRepairDetail=@"";
 static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
-    if(MCDStandalonePending||MCDStandaloneApplying||!MCDStandaloneSafeRoot(w,top)||!MCDStandalonePanel)return NO;
+    MCDStandaloneRepairDetail=@"";
+    if(MCDStandalonePending||MCDStandaloneApplying||!MCDStandaloneSafeRoot(w,top)||!MCDStandalonePanel){
+        MCDStandaloneRepairDetail=@"根页或宿主未就绪";return NO;
+    }
     UITabBarController *tabs=MCDStandaloneOwner;
-    if(!MCDStandaloneOwnsHidden)return NO;
+    if(!MCDStandaloneOwnsHidden){MCDStandaloneRepairDetail=@"原栏隐藏所有权丢失";return NO;}
     if(@available(iOS 26.0,*)){
         if(!MCDStandaloneNativeGone(tabs,w)){
             MCDStandalonePanel.hidden=YES;
             [tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
-            if(!MCDStandaloneNativeGone(tabs,w))return NO;
+            if(!MCDStandaloneNativeGone(tabs,w)){MCDStandaloneRepairDetail=@"原栏仍占据可见区域";return NO;}
         }
         UIEdgeInsets current=tabs.additionalSafeAreaInsets;
         if(fabs(current.bottom-MCDStandaloneAppliedInsets.bottom)>=0.5){
-            if(fabs(current.bottom-MCDStandaloneOriginalInsets.bottom)>=0.5)return NO;
+            if(fabs(current.bottom-MCDStandaloneOriginalInsets.bottom)>=0.5){
+                MCDStandaloneRepairDetail=@"原生安全区被其他布局修改";return NO;
+            }
             current.bottom=MCDStandaloneAppliedInsets.bottom;
             tabs.additionalSafeAreaInsets=current;
         }
-        if(MCDStandalonePanel.superview!=tabs.viewIfLoaded)return NO;
+        if(MCDStandalonePanel.superview!=tabs.viewIfLoaded){MCDStandaloneRepairDetail=@"宿主视图脱离原页面容器";return NO;}
         CGRect frame=MCDStandaloneFrame(w,tabs.view);
-        if(CGRectIsEmpty(frame))return NO;
+        if(CGRectIsEmpty(frame)){MCDStandaloneRepairDetail=@"可用安全区不足";return NO;}
         if(!CGRectEqualToRect(MCDStandalonePanel.frame,frame))MCDStandalonePanel.frame=frame;
         MCDStandalonePanel.hidden=NO;
         [tabs.view bringSubviewToFront:MCDStandalonePanel];
         MCDStandaloneSelection(tabs);
-        return MCDStandaloneContext(w,top);
+        [MCDStandalonePanel layoutIfNeeded];
+        if(!MCDStandaloneContext(w,top)){
+            NSUInteger expected=MCDStandaloneIndexes.count,actual=[MCDStandaloneHost glassButtonFrames].count;
+            if(actual!=expected)MCDStandaloneRepairDetail=[NSString stringWithFormat:@"玻璃按钮实测布局 %lu/%lu",(unsigned long)actual,(unsigned long)expected];
+            else if(!MCDLive(MCDStandalonePanel,w))MCDStandaloneRepairDetail=@"玻璃宿主不可见";
+            else if(!MCDStandaloneGlassHitFrames(w))MCDStandaloneRepairDetail=@"玻璃按钮窗口命中未通过";
+            else MCDStandaloneRepairDetail=@"原生控制器或安全区验证失效";
+            return NO;
+        }
+        return YES;
     }
-    return NO;
+    MCDStandaloneRepairDetail=@"系统版本不支持";return NO;
 }
 static void MCDStandaloneAfterSelection(NSUInteger generation,NSUInteger retries){
     if(generation!=MCDStandaloneGeneration||!MCDStandalonePanel)return;
@@ -265,7 +280,7 @@ static void MCDStandaloneAfterSelection(NSUInteger generation,NSUInteger retries
     }
     if(!MCDStandaloneRepair(w,top)){
         if(retries){MCDStandaloneApplying=YES;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneAfterSelection(generation,retries-1);});return;}
-        MCDStandaloneFail(@"切页后 SwiftUI 底栏或安全区重新绑定失败");return;
+        MCDStandaloneFail([NSString stringWithFormat:@"玻璃栏重绑定失败：%@",MCDStandaloneRepairDetail]);return;
     }
     MCDStandaloneFinding=[MCDStandaloneHost isGlassFallback]?@"SwiftUI 系统玻璃组件已重新绑定":@"系统 SwiftUI TabView 已重新绑定";MCDRefreshBinding();
 }
@@ -299,12 +314,56 @@ static NSString *MCDStandaloneOriginalTitle(UIView *item,UIWindow *w){
         }
     return result;
 }
+static NSArray<NSString *> *MCDStandaloneVerifiedEndpoints(UIWindow *w,UITabBarController *tabs){
+    UITabBar *bar=tabs.tabBar;NSUInteger n=tabs.viewControllers.count;
+    if((n!=4&&n!=5)||bar.items.count!=n||!MCDLive(bar,w))return nil;
+    for(NSUInteger i=0;i<n;i++)if(tabs.viewControllers[i].tabBarItem!=bar.items[i])return nil;
+    UIView *home=nil,*mine=nil;NSMutableArray<UIControl *> *native=[NSMutableArray array];
+    for(UIView *v in bar.subviews){
+        NSString *name=NSStringFromClass(v.class);
+        if([name isEqualToString:@"UITabBarButton"]&&[v isKindOfClass:UIControl.class]){
+            [native addObject:(UIControl *)v];continue;
+        }
+        if(!mcd_item_class(name.UTF8String)||!MCDLive(v,w)||v.userInteractionEnabled)continue;
+        MCDTabKind k=MCDItemLabel(v,w);
+        if(k==MCD_HOME){if(home)return nil;home=v;}else if(k==MCD_MINE){if(mine)return nil;mine=v;}
+    }
+    if(!home||!mine||native.count!=n)return nil;
+    CGRect b=MCDRect(bar,w),h=MCDRect(home,w),m=MCDRect(mine,w);
+    if(!mcd_mine_position(CGRectGetMidX(h)-CGRectGetMinX(b),CGRectGetMidX(m)-CGRectGetMinX(b),CGRectGetWidth(b)))return nil;
+    [native sortUsingComparator:^NSComparisonResult(UIControl *x,UIControl *y){
+        CGFloat a=CGRectGetMidX(MCDRect(x,w)),c=CGRectGetMidX(MCDRect(y,w));
+        return a<c?NSOrderedAscending:a>c?NSOrderedDescending:NSOrderedSame;
+    }];
+    NSArray *visuals=@[home,mine],*controls=@[native.firstObject,native.lastObject];
+    // A currently validated compact preview preserves the exact endpoint
+    // identities even if hidden marketing views have zeroed their frames.
+    if(MCDPreviewBar==bar&&MCDPreviewRow.firstObject.count==n&&MCDPreviewRow.lastObject.count==n&&
+       [MCDPreviewItems isEqualToArray:bar.items]&&MCDPreviewRow.firstObject.firstObject==home&&
+       MCDPreviewRow.firstObject.lastObject==mine){
+        controls=@[MCDPreviewRow.lastObject.firstObject,MCDPreviewRow.lastObject.lastObject];
+    }
+    NSMutableArray *titles=[NSMutableArray array];
+    for(NSUInteger i=0;i<2;i++){
+        UIView *v=visuals[i];UIControl *c=controls[i];CGRect f=MCDRect(v,w),g=MCDRect(c,w);
+        CGPoint center=CGPointMake(CGRectGetMidX(f),CGRectGetMidY(f));
+        if(!MCDLive(c,w)||!c.enabled||!c.userInteractionEnabled||
+           !CGRectContainsRect(CGRectInset(b,-2,-2),f)||!CGRectContainsPoint(g,center)||
+           !MCDInside([w hitTest:center withEvent:nil],c))return nil;
+        // MCDItemLabel already validated the exact original visual label and bounds.
+        NSString *title=MCDStandaloneOriginalTitle(v,w);
+        if(MCDKind(title)!=(i==0?MCD_HOME:MCD_MINE))title=i==0?@"首页":@"我的";
+        [titles addObject:title];
+    }
+    return titles;
+}
 static NSArray<NSString *> *MCDStandaloneInitial(UIWindow *w,UIViewController *top,UITabBarController *tabs) {
     UITabBar *bar=tabs.tabBar;NSUInteger n=tabs.viewControllers.count;
     if((n!=4&&n!=5)||bar.items.count!=n)return nil;
     // Exact same row that V19 uses for working native simplification. It
     // validates controller/item identities, slot geometry, actual hit controls,
     // endpoint names, and duplicate endpoints. No second marketing-label gate.
+    if(MCDTwoTabEnabled)return MCDStandaloneVerifiedEndpoints(w,tabs);
     NSArray<NSArray<UIView *> *> *row=MCDActiveRow(w,top);
     if(!row||row.firstObject.count!=n||row.lastObject.count!=n)return nil;
     NSMutableArray<NSString *> *titles=[NSMutableArray array];
@@ -333,6 +392,25 @@ static NSArray<NSString *> *MCDStandaloneInitial(UIWindow *w,UIViewController *t
     }
     return titles.count==(MCDTwoTabEnabled?2:n)?titles:nil;
 }
+static BOOL MCDStandalonePreparedGlassHits(void){
+    NSArray<NSValue *> *frames=[MCDStandaloneHost glassButtonFrames];
+    if(frames.count!=MCDStandaloneIndexes.count)return NO;
+    // Verify the SwiftUI host's own hit delivery synchronously before
+    // hiding the original bar. These temporary presentation properties
+    // are restored inside the same main-thread pass, before any display.
+    UIControl *panel=MCDStandalonePanel;
+    CGFloat alpha=panel.alpha;BOOL interactive=panel.userInteractionEnabled,ok=YES;
+    [UIView performWithoutAnimation:^{
+        panel.alpha=1;panel.userInteractionEnabled=YES;
+    }];
+    for(NSValue *value in frames){
+        CGRect f=value.CGRectValue;
+        UIView *hit=[panel hitTest:CGPointMake(CGRectGetMidX(f),CGRectGetMidY(f)) withEvent:nil];
+        if(hit==panel||!MCDInside(hit,panel)){ok=NO;break;}
+    }
+    [UIView performWithoutAnimation:^{panel.alpha=alpha;panel.userInteractionEnabled=interactive;}];
+    return ok;
+}
 static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries){
     if(generation!=MCDStandaloneGeneration||!MCDStandalonePending||!MCDStandalonePanel)return;
     UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
@@ -355,7 +433,7 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
     [MCDStandalonePanel layoutIfNeeded];[tabs.view layoutIfNeeded];
     UITabBar *swiftBar=MCDStandaloneSwiftBar();
     BOOL glass=[MCDStandaloneHost isGlassFallback];
-    BOOL ready=glass?([MCDStandaloneHost glassButtonFrames].count==MCDStandaloneIndexes.count):
+    BOOL ready=glass?MCDStandalonePreparedGlassHits():
         MCDStandaloneNativePrepared(swiftBar);
     if(!ready){
         if(!glass&&retries<=8&&retries>0){
@@ -363,7 +441,7 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
             MCDStandaloneFinding=@"原生 TabView 未定位，准备 SwiftUI 系统玻璃组件";
         }
         if(retries){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneFinishInstall(generation,retries-1);});return;}
-        MCDStandaloneFail(@"SwiftUI 玻璃布局未就绪，原底栏保持可用");return;
+        MCDStandaloneFail([MCDStandaloneHost glassButtonFrames].count==MCDStandaloneIndexes.count?@"试装玻璃组件本地按钮命中失败，保留原栏":@"SwiftUI 玻璃布局未就绪，原底栏保持可用");return;
     }
     if(@available(iOS 26.0,*)){
         MCDRestoreTabs();MCDRestoreGlass();
@@ -393,7 +471,7 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
     if(MCDStandaloneApplying)return MCDStandalonePanel!=nil;
     if(@available(iOS 26.0,*)){
         if(MCDStandalonePanel){
-            if(!MCDStandaloneRepair(w,top)){MCDStandaloneFail(@"SwiftUI 容器、映射或安全区变化，回退原栏");return NO;}
+            if(!MCDStandaloneRepair(w,top)){MCDStandaloneFail([NSString stringWithFormat:@"玻璃栏校验失败：%@",MCDStandaloneRepairDetail]);return NO;}
             return YES;
         }
         if(MCDStandaloneOwnsHidden)return NO;
@@ -405,7 +483,7 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
         // Do not dismantle a working native compact bar on every failed trial.
         NSArray<NSString *> *titles=MCDStandaloneInitial(w,top,tabs);
         if(!titles){
-            if(++MCDStandalonePreflightFailures>=6){MCDStandaloneFailed=YES;MCDStandaloneFinding=@"V19 共享原生槽位映射未通过，已回退原栏";}
+            if(++MCDStandalonePreflightFailures>=6){MCDStandaloneFailed=YES;MCDStandaloneFinding=@"原生端点或完整槽位映射未通过，已回退原栏";}
             else MCDStandaloneFinding=@"等待原生槽位稳定（原栏保持可用）";
             return NO;
         }
@@ -422,11 +500,13 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
             MCDStandaloneFail(@"SwiftUI 承载模块不可用");return NO;
         }
         UIViewController *host=[factory createWithTitles:titles symbols:symbols indexes:indexes selected:tabs.selectedIndex onSelect:^(NSInteger index){MCDStandaloneHandleSelection(index);}];
-        if(!host||![host.view isKindOfClass:UIControl.class]||![host respondsToSelector:@selector(nativeTabBarView)]||![host respondsToSelector:@selector(setSelectedIndex:)]||
+        if(!host||![host respondsToSelector:@selector(setSelectedIndex:)]||
            ![host respondsToSelector:@selector(glassButtonFrames)]||![host respondsToSelector:@selector(isGlassFallback)]||![host respondsToSelector:@selector(activateGlassFallback)]){
             MCDStandaloneFail(@"SwiftUI 承载控制器验证失败");return NO;
         }
         MCDStandaloneHost=(UIViewController<MCDSwiftNativeTabsBridge> *)host;
+        [MCDStandaloneHost activateGlassFallback];
+        if(![host.view isKindOfClass:UIControl.class]){MCDStandaloneFail(@"SwiftUI 玻璃宿主视图不符");return NO;}
         MCDStandalonePanel=(UIControl *)host.view;MCDStandalonePanel.frame=f;
         // Prepare without hiding the SwiftUI hierarchy (hidden hosts may not
         // build their native bar). Alpha disables hits while preserving layout.
@@ -442,7 +522,7 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
         if(!MCDStandaloneModel(tabs)){
             MCDStandaloneFail(@"试装后原导航模型发生变化，已回退");return NO;
         }
-        MCDStandaloneFinding=@"正在安装 SwiftUI 原生 TabView（原栏仍可用）";
+        MCDStandaloneFinding=@"正在安装 SwiftUI 系统玻璃组件（原栏仍可用）";
         NSUInteger g=++MCDStandaloneGeneration;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneFinishInstall(g,16);});
         return NO;

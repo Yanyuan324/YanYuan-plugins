@@ -190,5 +190,5 @@ int main(void) {
     assert(mcd_native_compact_allowed(offlineRow,4,3,true,true,true));
     for(size_t a=0;a<=14;a++)for(size_t b=0;b<=14;b++)for(unsigned k=0;k<=14;k++)
       assert(mcd_compact_progress(a,b,k)==(k<13&&b>a&&b<=13));
-    puts("V20 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    puts("V21 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }
