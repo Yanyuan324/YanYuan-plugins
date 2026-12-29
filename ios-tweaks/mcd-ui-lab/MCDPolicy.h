@@ -141,4 +141,15 @@ static inline bool mcd_reference_rect(double baseWidth,double dx,double dy,doubl
 static inline double mcd_preview_center(double width, bool mine) {
     return width*(mine ? 0.75 : 0.25);
 }
+// Independent settings entry: primary tab root only, no middle-slot check.
+static inline bool mcd_entry_context_allowed(size_t count,size_t selected) {
+    return (count==4||count==5)&&(selected==0||selected==count-1);
+}
+static inline bool mcd_mine_position(double home,double mine,double width) {
+    return isfinite(width)&&isfinite(home)&&isfinite(mine)&&width>0&&
+        home>0&&home<width/2&&mine>width/2&&mine<width&&mine>home;
+}
+static inline bool mcd_recovery_needed(bool bound,bool onMine,bool tabExperiment) {
+    return !bound||(onMine&&tabExperiment);
+}
 #endif

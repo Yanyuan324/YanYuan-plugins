@@ -162,5 +162,12 @@ int main(void) {
     assert(mcd_native_entry_allowed(offlineRow,4,3,true,true,true));
     assert(!mcd_native_entry_allowed(offlineRow,4,2,true,true,true));
     assert(mcd_reference_rect(440,0,126,123,18,0,126,123,18));
-    puts("V14 home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    for(size_t n=0;n<=6;n++) for(size_t index=0;index<7;index++)
+        assert(mcd_entry_context_allowed(n,index)==((n==4||n==5)&&(index==0||index==n-1)));
+    assert(mcd_mine_position(44,396,440)); assert(mcd_mine_position(110,330,440));
+    assert(mcd_mine_position(55,385,440)); assert(!mcd_mine_position(330,110,440));
+    assert(!mcd_mine_position(44,220,440)); assert(!mcd_mine_position(44,440,440));
+    for(unsigned flags=0;flags<8;flags++)
+        assert(mcd_recovery_needed(flags&1,flags&2,flags&4)==(!(flags&1)||((flags&2)&&(flags&4))));
+    puts("V15 independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }
