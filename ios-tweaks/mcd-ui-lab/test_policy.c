@@ -169,5 +169,8 @@ int main(void) {
     assert(!mcd_mine_position(44,220,440)); assert(!mcd_mine_position(44,440,440));
     for(unsigned flags=0;flags<8;flags++)
         assert(mcd_recovery_needed(flags&1,flags&2,flags&4)==(!(flags&1)||((flags&2)&&(flags&4))));
-    puts("V15 independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    assert(mcd_balance_fallback(MCD_BALANCE_FULL)==MCD_BALANCE_COMPACT);
+    assert(mcd_balance_fallback(MCD_BALANCE_COMPACT)==MCD_BALANCE_EDGE);
+    assert(mcd_balance_fallback(MCD_BALANCE_EDGE)==MCD_BALANCE_EDGE);
+    puts("V16 compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

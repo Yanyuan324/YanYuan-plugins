@@ -658,6 +658,8 @@ static NSUInteger MCDMenuGeneration=0;
 static __weak UIWindow *MCDRequestedWindow;
 static __weak UIControl *MCDRequestedControl;
 static NSString *MCDLastFinding=@"尚未验证";
+static NSString *MCDModuleContextFinding=@"等待根页面识别";
+static NSString *MCDHomeStatus=@"等待首页实际应用";
 static UITabBarController *MCDTabs(UIViewController *top) {
     if ([top isKindOfClass:UITabBarController.class]) return (UITabBarController *)top;
     return top.tabBarController;
@@ -1141,6 +1143,8 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
 // The exact original native hit controls are moved with their visible icons.
 // Original selection model and recognizers remain intact; mismatch rolls back.
 static BOOL MCDTwoTabEnabled=NO, MCDTabBalanceEnabled=NO, MCDTabPreviewBalanced=NO, MCDTabBalanceFailed=NO;
+static BOOL MCDTabCompactPreferred=NO,MCDTabPreviewCompact=NO;
+static NSString *MCDTabBalanceDetail=@"";
 static __weak UITabBar *MCDPreviewBar;
 static NSArray<NSArray<UIView *> *> *MCDPreviewRow;
 static NSArray<UITabBarItem *> *MCDPreviewItems;
@@ -1162,7 +1166,7 @@ static void MCDRestoreTabs(void) {
             else if(MCDRectEqual(v.frame,[MCDDesiredFrames[i] CGRectValue])) v.frame=[MCDOriginalFrames[i] CGRectValue];
         }
     }
-    MCDPreviewRow=nil; MCDPreviewBar=nil; MCDPreviewItems=nil; MCDOriginalFrames=nil; MCDDesiredFrames=nil; MCDTabPreviewBalanced=NO;
+    MCDPreviewRow=nil; MCDPreviewBar=nil; MCDPreviewItems=nil; MCDOriginalFrames=nil; MCDDesiredFrames=nil; MCDTabPreviewBalanced=NO; MCDTabPreviewCompact=NO;
 }
 static BOOL MCDPreviewValid(UIWindow *w,UIViewController *top) {
     UITabBarController *tabs=MCDTabs(top); UITabBar *bar=tabs.tabBar;
@@ -1187,6 +1191,15 @@ static BOOL MCDPreviewValid(UIWindow *w,UIViewController *top) {
             if(!MCDInside([w hitTest:CGPointMake(CGRectGetMidX(f),CGRectGetMidY(f)) withEvent:nil],native))return NO;
             continue;
         }
+        if(MCDTabPreviewCompact){
+            CGFloat inset=MIN(22.0,CGRectGetWidth(f)/2-2);
+            if(inset<20 || CGRectGetHeight(f)<44)return NO;
+            for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++){
+                CGPoint point=CGPointMake(CGRectGetMidX(f)+x*inset,CGRectGetMidY(f)+y*20);
+                if(!MCDInside([w hitTest:point withEvent:nil],native))return NO;
+            }
+            continue;
+        }
         CGFloat xs[]={0.015,0.125,0.25,0.375,0.485};
         CGFloat ys[]={CGRectGetMinY(f)+2,CGRectGetMidY(f),CGRectGetMaxY(f)-2};
         for(int sample=0;sample<5;sample++) for(int level=0;level<3;level++) {
@@ -1208,12 +1221,13 @@ static BOOL MCDApplyTwoTabs(UIWindow *w,UIViewController *top,NSArray<NSArray<UI
     CGFloat width=CGRectGetWidth(bar.bounds),left=CGRectGetMinX(bar.bounds);
     if(width<=0)return NO;
     MCDPreviewRow=row; MCDPreviewBar=bar; MCDPreviewItems=[bar.items copy]; MCDTabPreviewBalanced=MCDTabBalanceEnabled&&!MCDTabBalanceFailed;
+    MCDTabPreviewCompact=MCDTabPreviewBalanced&&MCDTabCompactPreferred;
     MCDPreviewGlobalFrame=MCDRect(bar,w); MCDPreviewBounds=bar.bounds;
     for (NSUInteger i=0;i<10;i++) {
         UIView *v=all[i]; CGRect f=v.frame; [original addObject:[NSValue valueWithCGRect:f]];
         NSUInteger slot=i%5;
         if(MCDTabPreviewBalanced && (slot==0||slot==4)) {
-            if(i<5) f.origin.x=left+width*(slot==0?0.25:0.75)-CGRectGetWidth(f)/2;
+            if(i<5||MCDTabPreviewCompact) f.origin.x=left+width*(slot==0?0.25:0.75)-CGRectGetWidth(f)/2;
             else { f.origin.x=left+width*(slot==0?0:0.5); f.size.width=width/2; }
         }
         [desired addObject:[NSValue valueWithCGRect:f]];
@@ -1224,17 +1238,18 @@ static BOOL MCDApplyTwoTabs(UIWindow *w,UIViewController *top,NSArray<NSArray<UI
         if(slot>0&&slot<4)v.hidden=YES; else v.frame=[desired[i] CGRectValue];
     }
     if(!MCDPreviewValid(w,top)){
-        BOOL balanced=MCDTabPreviewBalanced; MCDRestoreTabs();
+        BOOL balanced=MCDTabPreviewBalanced,compact=MCDTabPreviewCompact; MCDRestoreTabs();
         if(balanced){
-            MCDTabBalanceFailed=YES;
+            if(mcd_balance_fallback(compact?MCD_BALANCE_COMPACT:MCD_BALANCE_FULL)==MCD_BALANCE_EDGE){MCDTabBalanceFailed=YES;MCDTabBalanceDetail=@"居中原生按钮命中或布局不符";}
+            else {MCDTabCompactPreferred=YES;MCDTabBalanceDetail=@"半屏命中或布局不符";}
             NSArray *fresh=MCDNativeRow(w,top);
             BOOL hidden=fresh && MCDApplyTwoTabs(w,top,fresh);
-            MCDTabFinding=hidden?@"均分命中不符；已保留隐藏中间项":@"均分失败；隐藏等待原生布局";
+            if(!hidden)MCDTabFinding=@"均分失败，等待原生布局";
             return hidden;
         }
         MCDTabFinding=@"原生按钮匹配未通过，隐藏保持开启，等待布局"; return NO;
     }
-    MCDTabFinding=MCDTabPreviewBalanced?@"两项均分命中通过，仍须验证真实切页":(MCDTabBalanceFailed?@"均分请求已保存，当前回退隐藏中间项":@"已隐藏中间三项；首尾原槽位保留"); return YES;
+    MCDTabFinding=MCDTabPreviewBalanced?(MCDTabPreviewCompact?@"均分：原生尺寸按钮居中，点击采样通过":@"均分：半屏点击采样通过"):(MCDTabBalanceFailed?[NSString stringWithFormat:@"均分回退两端：%@",MCDTabBalanceDetail]:@"已隐藏中间三项；首尾原槽位保留"); return YES;
 }
 // V15: settings access is deliberately independent of the experimental row.
 static UIButton *MCDRecoveryButton;
@@ -1381,6 +1396,8 @@ static void MCDRefreshRecovery(UIWindow *w,UIViewController *top,UIControl *mine
     [w bringSubviewToFront:MCDRecoveryButton];
 }
 static void MCDRefreshBinding(void) {
+    // App switcher snapshot retains the current UI; never mutate it inactive.
+    if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
     if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending)return;
     // Do not detach a live recognizer or move its view during a recognized long press.
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
@@ -1393,17 +1410,38 @@ static void MCDRefreshBinding(void) {
         MCDDetachMine();MCDRemoveRecovery();return;
     }
     if(MCDPreviewRow&&(!MCDTwoTabEnabled||!MCDPreviewValid(w,top))){
-        BOOL balanced=MCDTabPreviewBalanced;MCDRestoreTabs();
-        if(balanced&&MCDTwoTabEnabled){MCDTabBalanceFailed=YES;MCDTabFinding=@"均分被系统重排，回退隐藏";}
-        else MCDTabFinding=MCDTwoTabEnabled?@"布局变化，等待重新匹配":@"未开启";
+        BOOL balanced=MCDTabPreviewBalanced,compact=MCDTabPreviewCompact;
+        BOOL sameRoot=MCDEntryContext(w,top)!=nil&&MCDTabs(top).tabBar==MCDPreviewBar;
+        MCDRestoreTabs();
+        if(balanced&&MCDTwoTabEnabled&&sameRoot){
+            if(mcd_balance_fallback(compact?MCD_BALANCE_COMPACT:MCD_BALANCE_FULL)==MCD_BALANCE_EDGE){MCDTabBalanceFailed=YES;MCDTabBalanceDetail=@"居中按钮被系统重新布局";}
+            else {MCDTabCompactPreferred=YES;MCDTabBalanceDetail=@"半屏按钮被系统重新布局";}
+        }
+        MCDTabFinding=MCDTwoTabEnabled?@"布局变化，等待重新匹配":@"未开启";
     }
     NSArray<NSArray<UIView *> *> *row=MCDActiveRow(w,top);
     if(MCDTwoTabEnabled&&row&&!MCDPreviewRow)MCDApplyTwoTabs(w,top,row);
     row=MCDActiveRow(w,top);
+    // V16: only the two-slot experiment depends on the full strict row.
+    // Other modules retain their own target and geometry checks. Restoring
+    // one mismatched module must never revert unrelated modules.
     if(!row){
-        MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs(); MCDRestoreGlass(); MCDRestoreSkin();
-    }else{
+        MCDRestoreTabs();
+        if(MCDTwoTabEnabled)MCDTabFinding=@"原生完整底栏未匹配，保留设置等待重试";
+    }
+    BOOL safeRoot=MCDEntryContext(w,top)!=nil;
+    if(safeRoot){
+        MCDModuleContextFinding=@"首页/我的根页面已识别；功能独立匹配";
         MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDApplyMy(w,top);MCDApplyGlass(w,top);MCDApplySkin(w,top);
+        if(MCDTabs(top).selectedIndex==0){
+            MCDHomeStatus=[NSString stringWithFormat:@"快捷入口：%@；营销区：%@；黄色点餐条：%@",
+                MCDShortcutsApplied?@"已隐藏":(MCDShortcutsEnabled?@"等待匹配":@"关闭"),
+                MCDMarketingApplied?@"已隐藏":(MCDMarketingEnabled?@"等待匹配":@"关闭"),
+                MCDYellowApplied?@"已隐藏":(MCDYellowEnabled?@"等待匹配":@"关闭")];
+        }
+    }else{
+        MCDModuleContextFinding=@"等待安全的首页/我的根页面";
+        MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();
     }
     // Bind after layout work, even if full-row validation failed.
     UIControl *mine=MCDIndependentMine(w,top);
@@ -1447,7 +1485,7 @@ __attribute__((constructor)) static void MCDStart(void) {
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); [MCDBindingTimer invalidate]; MCDBindingTimer=nil; MCDSuspendAll(); MCDDetachMine(); MCDPanel.hidden=YES; }];
+                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); [MCDBindingTimer invalidate]; MCDBindingTimer=nil; MCDDetachMine(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDRefreshBinding(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue

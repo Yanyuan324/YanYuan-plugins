@@ -152,4 +152,10 @@ static inline bool mcd_mine_position(double home,double mine,double width) {
 static inline bool mcd_recovery_needed(bool bound,bool onMine,bool tabExperiment) {
     return !bound||(onMine&&tabExperiment);
 }
+// A failed full-width attempt may retain original native button dimensions;
+// a failed compact attempt must return to original edge positions.
+typedef enum { MCD_BALANCE_EDGE, MCD_BALANCE_FULL, MCD_BALANCE_COMPACT } MCDBalanceMode;
+static inline MCDBalanceMode mcd_balance_fallback(MCDBalanceMode mode) {
+    return mode==MCD_BALANCE_FULL?MCD_BALANCE_COMPACT:MCD_BALANCE_EDGE;
+}
 #endif
