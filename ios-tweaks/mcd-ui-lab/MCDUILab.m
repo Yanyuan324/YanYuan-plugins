@@ -201,7 +201,7 @@ static NSArray<UIView *> *MCDVerifiedRow(UIWindow *w, BOOL sample, NSMutableStri
 }
 
 
-static UIViewController *MCDPresenter(UIWindow *w) {
+__attribute__((unused)) static UIViewController *MCDPresenter(UIWindow *w) {
     UIViewController *root=w.rootViewController,*top=MCDTop(root);
     if (!w || !w.isKeyWindow || !top || top.viewIfLoaded.window!=w ||
         root.presentedViewController || [top isKindOfClass:UIAlertController.class]) return nil;
@@ -426,9 +426,8 @@ static NSDictionary *MCDCollectPage(UIWindow *w, UIViewController *top) {
 // V11: read-only, user-driven. A non-key compact window isolates controls from
 // app gestures. No page collection or export is triggered by a timer.
 static NSMutableArray<NSDictionary *> *MCDPages;
-static BOOL MCDPromptShown=NO, MCDPromptQueued=NO, MCDKeyboard=NO, MCDArmed=NO, MCDExporting=NO, MCDFinished=NO;
-static NSUInteger MCDPromptAttempts=0, MCDExportGeneration=0;
-static __weak UIAlertController *MCDPrompt;
+static BOOL MCDKeyboard=NO, MCDArmed=NO, MCDExporting=NO, MCDFinished=NO;
+static NSUInteger MCDExportGeneration=0;
 static NSTimer *MCDPanelTimer;
 static UILabel *MCDStatus;
 static UIButton *MCDCaptureButton,*MCDFinishButton;
@@ -640,32 +639,226 @@ static void MCDArm(void) {
     [[NSRunLoop mainRunLoop] addTimer:MCDPanelTimer forMode:NSRunLoopCommonModes];
     MCDRefreshPanel();
 }
-static void MCDLaunchSchedule(void);
-static void MCDLaunch(void) {
-    MCDLaunchSchedule();
-    if (MCDPrompt.presentingViewController || MCDPrompt.isBeingPresented) return;
-    UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
-    if (!top) return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 11：手动诊断"
-        message:@"主动开启临时诊断面板，拖动面板上方文字可移动。停留在首页、设置或其它公开展示页面后，点击采集公开页，最多5页。最后点结束导出并保存JSON；不要采集登录、账户、订单、购物车或付款页。不会记录原始文字、账号、订单或图片。"
-        preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"开启手动诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
-        MCDPromptShown=YES; MCDArm();
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"不诊断" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *act){ MCDPromptShown=YES; }]];
-    MCDPrompt=a;
-    [top presentViewController:a animated:YES completion:^{
-        if (a.presentingViewController && a.viewIfLoaded.window==w) MCDPromptShown=YES;
-    }];
+// V12: the actual tab hit target was confirmed on Home and My by V11.
+static NSTimer *MCDBindingTimer;
+static __weak UIControl *MCDMineControl;
+static UILongPressGestureRecognizer *MCDMinePress;
+static BOOL MCDPartyEnabled=NO, MCDPartyApplied=NO;
+static __weak UIView *MCDPartyCard,*MCDCorpCard,*MCDCardParent;
+static __weak UIAlertController *MCDSettings;
+static NSUInteger MCDMenuGeneration=0;
+static __weak UIWindow *MCDRequestedWindow;
+static __weak UIControl *MCDRequestedControl;
+static NSString *MCDLastFinding=@"尚未验证";
+static UITabBarController *MCDTabs(UIViewController *top) {
+    if ([top isKindOfClass:UITabBarController.class]) return (UITabBarController *)top;
+    return top.tabBarController;
 }
-static void MCDLaunchSchedule(void) {
-    if (MCDPromptShown || MCDPromptQueued || MCDPromptAttempts>=31) return;
-    MCDPromptQueued=YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        MCDPromptQueued=NO;
-        if (MCDPromptShown || MCDPromptAttempts>=31) return;
-        ++MCDPromptAttempts; MCDLaunch();
-    });
+static NSArray<NSArray<UIView *> *> *MCDNativeRow(UIWindow *w,UIViewController *top) {
+    UITabBarController *tabs=MCDTabs(top); UITabBar *bar=tabs.tabBar;
+    if (!w || !top || !tabs || !MCDLive(bar,w) || ![bar isMemberOfClass:UITabBar.class] || !bar.userInteractionEnabled) return nil;
+    if (tabs.viewControllers.count!=5 || bar.items.count!=5 || (tabs.selectedIndex!=0 && tabs.selectedIndex!=4) ||
+        bar.selectedItem!=bar.items[tabs.selectedIndex]) return nil;
+    for (NSUInteger i=0;i<5;i++) if (tabs.viewControllers[i].tabBarItem!=bar.items[i]) return nil;
+    CGRect r=MCDRect(bar,w);
+    if (fabs(CGRectGetMinX(r)-CGRectGetMinX(w.bounds))>2 || fabs(CGRectGetMaxX(r)-CGRectGetMaxX(w.bounds))>2 ||
+        fabs(CGRectGetMaxY(r)-CGRectGetMaxY(w.bounds))>2 || CGRectGetHeight(r)<47 || CGRectGetHeight(r)>110) return nil;
+    NSMutableArray<UIView *> *visual=[NSMutableArray array],*native=[NSMutableArray array];
+    for (UIView *v in bar.subviews) {
+        NSString *name=NSStringFromClass(v.class);
+        if (mcd_item_class(name.UTF8String)) [visual addObject:v];
+        else if ([name isEqualToString:@"UITabBarButton"] && [v isKindOfClass:UIControl.class]) [native addObject:v];
+        else if ([name hasSuffix:@".MCDTabItemView"]) return nil;
+    }
+    if (visual.count!=5 || native.count!=5) return nil;
+    NSComparator compare=^NSComparisonResult(UIView *a,UIView *b){
+        CGFloat x=CGRectGetMinX(MCDRect(a,w)),y=CGRectGetMinX(MCDRect(b,w));
+        return x<y?NSOrderedAscending:(x>y?NSOrderedDescending:NSOrderedSame);
+    };
+    [visual sortUsingComparator:compare]; [native sortUsingComparator:compare];
+    MCDTabKind kinds[5]={0};
+    for (NSUInteger i=0;i<5;i++) {
+        UIView *v=visual[i],*c=native[i];
+        CGRect f=MCDRect(v,w),g=MCDRect(c,w);
+        kinds[i]=MCDItemLabel(v,w);
+        if (!MCDLive(v,w) || !MCDLive(c,w) || !c.userInteractionEnabled || ![(UIControl *)c isEnabled] ||
+            v.userInteractionEnabled || !mcd_slot(5,i,CGRectGetWidth(r),CGRectGetMinX(f)-CGRectGetMinX(r),
+            CGRectGetMinY(f)-CGRectGetMinY(r),CGRectGetWidth(f),CGRectGetHeight(f)) ||
+            fabs(CGRectGetMidX(f)-CGRectGetMidX(g))>3 ||
+            CGRectGetWidth(g)<CGRectGetWidth(f)-8 || CGRectGetWidth(g)>CGRectGetWidth(f)+2 ||
+            fabs(CGRectGetHeight(g)-CGRectGetHeight(f))>4 || !CGRectContainsRect(CGRectInset(f,-3,-3),g)) return nil;
+        UIView *hit=[w hitTest:CGPointMake(CGRectGetMidX(g),CGRectGetMidY(g)) withEvent:nil];
+        if (!MCDInside(hit,c)) return nil;
+    }
+    return mcd_native_entry_allowed(kinds,5,tabs.selectedIndex,true,true,true)?@[visual,native]:nil;
+}
+static BOOL MCDHasTap(UIView *v) {
+    for (UIGestureRecognizer *g in v.gestureRecognizers)
+        if (g.enabled && [g isKindOfClass:UITapGestureRecognizer.class] &&
+            ((UITapGestureRecognizer *)g).numberOfTapsRequired==1) return YES;
+    return NO;
+}
+static void MCDPartyCandidates(UIView *v,UIWindow *w, NSMutableArray<UIView *> *party,
+                               NSMutableArray<UIView *> *corp,NSUInteger *budget,NSUInteger depth) {
+    if (!*budget || depth>32 || !MCDLive(v,w) || MCDSkipText(v)) return;
+    --*budget;
+    if ([v isKindOfClass:UILabel.class]) {
+        NSString *label=MCDTitle(v);
+        BOOL isParty=[label isEqualToString:@"派对预定"] || [label isEqualToString:@"派对预订"];
+        BOOL isCorp=[label isEqualToString:@"企业团餐"];
+        if (isParty || isCorp) {
+            UIView *holder=v.superview,*card=holder.superview;
+            CGRect c=MCDRect(card,w),h=MCDRect(holder,w);
+            if (card && holder && [holder isMemberOfClass:UIView.class] && MCDLive(card,w) &&
+                fabs(CGRectGetWidth(c)-77)<8 && fabs(CGRectGetHeight(c)-77)<8 &&
+                fabs(CGRectGetWidth(h)-CGRectGetWidth(c))<4 && CGRectGetHeight(h)<CGRectGetHeight(c) &&
+                CGRectContainsRect(CGRectInset(c,-2,-2),MCDRect(v,w)) &&
+                card.userInteractionEnabled && MCDHasTap(card) && CGRectIntersectsRect(c,w.bounds)) {
+                NSMutableArray *out=isParty?party:corp;
+                if (![out containsObject:card]) [out addObject:card];
+            }
+        }
+    }
+    for (UIView *child in v.subviews) MCDPartyCandidates(child,w,party,corp,budget,depth+1);
+}
+static BOOL MCDCardStillMatches(UIView *card,UIView *parent,BOOL party) {
+    if (!card || !parent || card.superview!=parent) return NO;
+    for (UIView *holder in card.subviews) {
+        if (![holder isMemberOfClass:UIView.class]) continue;
+        for (UIView *label in holder.subviews) if ([label isKindOfClass:UILabel.class]) {
+            NSString *name=MCDTitle(label);
+            if (party?([name isEqualToString:@"派对预定"]||[name isEqualToString:@"派对预订"]):[name isEqualToString:@"企业团餐"]) return YES;
+        }
+    }
+    return NO;
+}
+static void MCDRestoreParty(void) {
+    // Restore only the exact original objects in the original container with
+    // the known feature labels; never unhide recycled, unrelated views.
+    if (MCDCardStillMatches(MCDPartyCard,MCDCardParent,YES)) MCDPartyCard.hidden=NO;
+    if (MCDCardStillMatches(MCDCorpCard,MCDCardParent,NO)) MCDCorpCard.hidden=NO;
+    MCDPartyCard=nil; MCDCorpCard=nil; MCDCardParent=nil; MCDPartyApplied=NO;
+}
+static void MCDApplyParty(UIWindow *w,UIViewController *top) {
+    if (!MCDPartyEnabled && !MCDPartyApplied) return;
+    BOOL home=MCDTabs(top).selectedIndex==0 && MCDHomeState(w,top,NO);
+    if (!MCDPartyEnabled || !home) {
+        if (MCDPartyApplied) { MCDRestoreParty(); MCDPartyEnabled=NO; MCDLastFinding=@"切页后已还原卡片"; }
+        return;
+    }
+    if (MCDPartyApplied) {
+        if (MCDCardStillMatches(MCDPartyCard,MCDCardParent,YES) &&
+            MCDCardStillMatches(MCDCorpCard,MCDCardParent,NO) &&
+            MCDPartyCard.hidden && MCDCorpCard.hidden &&
+            MCDInside(MCDCardParent,top.viewIfLoaded)) return;
+        MCDRestoreParty(); MCDPartyEnabled=NO; MCDLastFinding=@"卡片发生变化，已结束预览";
+        return;
+    }
+    NSMutableArray *party=[NSMutableArray array],*corp=[NSMutableArray array];
+    NSUInteger budget=6000; MCDPartyCandidates(top.viewIfLoaded,w,party,corp,&budget,0);
+    if (budget && party.count==1 && corp.count==1 && party[0]!=corp[0] &&
+        ((UIView *)party[0]).superview==((UIView *)corp[0]).superview) {
+        MCDPartyCard=party[0]; MCDCorpCard=corp[0]; MCDCardParent=MCDPartyCard.superview;
+        MCDPartyCard.hidden=YES; MCDCorpCard.hidden=YES; MCDPartyApplied=YES;
+        MCDLastFinding=@"已隐藏匹配的两个卡片（原布局保留）";
+    } else MCDLastFinding=@"等待首页目标卡片可见";
+}
+static void MCDDetachMine(void) {
+    if (MCDMinePress.view) [MCDMinePress.view removeGestureRecognizer:MCDMinePress];
+    MCDMinePress=nil; MCDMineControl=nil;
+}
+static void MCDRefreshBinding(void);
+static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
+    if (generation!=MCDMenuGeneration || MCDArmed || MCDSettings.presentingViewController ||
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
+    UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
+    if (!w || w!=MCDRequestedWindow || !MCDLive(MCDRequestedControl,w)) return;
+    if (!top) {
+        if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDShowMenu(generation,retries-1);});
+        return;
+    }
+    UITabBarController *tabs=MCDTabs(top);
+    if (!tabs || MCDSensitiveController(top) || tabs.viewControllers.count!=5 || (tabs.selectedIndex!=0 && tabs.selectedIndex!=4) ||
+        MCDRequestedControl.superview!=tabs.tabBar) return;
+    NSArray<NSArray<UIView *> *> *verified=MCDNativeRow(w,top);
+    if (verified.lastObject.lastObject!=MCDRequestedControl) return;
+    NSString *msg=[NSString stringWithFormat:@"长按底栏「我的」成功。\n派对/团餐预览：%@\n%@\n底栏暂不隐藏，先验证正常单击与长按入口。",
+        MCDPartyEnabled?@"开启":@"关闭",MCDLastFinding];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 12：界面精简" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:MCDPartyEnabled?@"还原派对／团餐":@"预览隐藏派对／团餐" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
+        MCDPartyEnabled=!MCDPartyEnabled; if(!MCDPartyEnabled) MCDRestoreParty();
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"开始手动诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
+        MCDPartyEnabled=NO; MCDRestoreParty();
+        MCDArm();
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"全部还原" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *act){
+        MCDPartyEnabled=NO; MCDRestoreParty(); MCDLastFinding=@"已还原";
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    MCDSettings=a; [top presentViewController:a animated:YES completion:nil];
+}
+@interface MCDLab12Entry : NSObject <UIGestureRecognizerDelegate>
+- (void)pressed:(UILongPressGestureRecognizer *)g;
+@end
+@implementation MCDLab12Entry
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
+    UITabBarController *tabs=MCDTabs(top);
+    NSArray<NSArray<UIView *> *> *row=MCDNativeRow(w,top);
+    return row.lastObject.lastObject==MCDMineControl && !MCDKeyboard && UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
+        top && ![top isKindOfClass:UIAlertController.class] && ![top isKindOfClass:UIActivityViewController.class] &&
+        g==MCDMinePress && g.view==MCDMineControl && MCDLive(g.view,w) && !MCDArmed &&
+        !MCDSensitiveController(top) && tabs.viewControllers.count==5 && (tabs.selectedIndex==0 || tabs.selectedIndex==4) &&
+        g.view.superview==tabs.tabBar && !UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning();
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    // Do not change any pre-existing gesture failure requirements.
+    return g==MCDMinePress && other!=MCDMinePress && other.view==MCDMineControl.superview;
+}
+- (void)pressed:(UILongPressGestureRecognizer *)g {
+    if (g!=MCDMinePress) return;
+    if (g.state==UIGestureRecognizerStateEnded) {
+        MCDRequestedWindow=MCDActiveWindow();
+        MCDRequestedControl=MCDMineControl;
+        NSUInteger generation=++MCDMenuGeneration;
+        dispatch_async(dispatch_get_main_queue(),^{MCDShowMenu(generation,8);});
+    }
+}
+@end
+static MCDLab12Entry *MCDEntryTarget;
+static void MCDRefreshBinding(void) {
+    if (MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed) return;
+    UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
+    if (MCDArmed || !top || MCDSensitiveController(top) ||
+        UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) {
+        if (MCDPartyApplied) { MCDRestoreParty(); MCDPartyEnabled=NO; }
+        MCDDetachMine(); return;
+    }
+    NSArray<NSArray<UIView *> *> *row=MCDNativeRow(w,top);
+    UIControl *mine=(UIControl *)row.lastObject.lastObject;
+    if (!row || !mine) {
+        if (MCDPartyApplied) { MCDRestoreParty(); MCDPartyEnabled=NO; }
+        MCDDetachMine(); return;
+    }
+    if (MCDMineControl!=mine || MCDMinePress.view!=mine) {
+        MCDDetachMine();
+        if (!MCDEntryTarget) MCDEntryTarget=[MCDLab12Entry new];
+        MCDMineControl=mine;
+        MCDMinePress=[[UILongPressGestureRecognizer alloc] initWithTarget:MCDEntryTarget action:@selector(pressed:)];
+        MCDMinePress.delegate=MCDEntryTarget; MCDMinePress.numberOfTouchesRequired=1;
+        MCDMinePress.minimumPressDuration=0.8; MCDMinePress.allowableMovement=12;
+        MCDMinePress.delaysTouchesBegan=NO; MCDMinePress.delaysTouchesEnded=NO; MCDMinePress.cancelsTouchesInView=YES;
+        [mine addGestureRecognizer:MCDMinePress];
+    }
+    MCDApplyParty(w,top);
+}
+static void MCDStartBinding(void) {
+    if (!MCDBindingTimer) {
+        MCDBindingTimer=[NSTimer timerWithTimeInterval:0.6 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshBinding(); }];
+        [[NSRunLoop mainRunLoop] addTimer:MCDBindingTimer forMode:NSRunLoopCommonModes];
+    }
+    MCDRefreshBinding();
 }
 __attribute__((constructor)) static void MCDStart(void) {
     @autoreleasepool {
@@ -685,14 +878,14 @@ __attribute__((constructor)) static void MCDStart(void) {
             }
             NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDLaunchSchedule(); MCDRefreshPanel(); }];
+                usingBlock:^(__unused NSNotification *note){ MCDStartBinding(); MCDRefreshPanel(); }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDPanel.hidden=YES; }];
+                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; [MCDBindingTimer invalidate]; MCDBindingTimer=nil; MCDPartyEnabled=NO; MCDRestoreParty(); MCDDetachMine(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDPanel.hidden=YES; }];
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDRefreshBinding(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; MCDRefreshPanel(); }];
-            MCDLaunchSchedule();
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; MCDRefreshBinding(); MCDRefreshPanel(); }];
+            MCDStartBinding();
         });
     }
 }

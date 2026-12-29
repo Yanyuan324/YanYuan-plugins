@@ -141,5 +141,10 @@ int main(void) {
         assert(mcd_manual_can_capture(flags&1,flags&2,flags&4,flags&8,pages)==(flags==9 && pages<5));
         assert(mcd_manual_can_export(flags&1,flags&4,flags&8,pages)==((flags==9 || flags==11) && pages>0 && pages<=5));
     }
-    puts("V11 manual diagnostic passed: 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    MCDTabKind realRow[]={MCD_HOME,MCD_DRAW,MCD_GOLD,MCD_MALL,MCD_MINE};
+    for (unsigned selected=0;selected<6;selected++) for(unsigned flags=0;flags<8;flags++)
+        assert(mcd_native_entry_allowed(realRow,5,selected,flags&1,flags&2,flags&4)==(flags==7&&(selected==0||selected==4)));
+    assert(!mcd_native_entry_allowed(realRow,4,0,true,true,true));
+    realRow[4]=MCD_MALL; assert(!mcd_native_entry_allowed(realRow,5,0,true,true,true));
+    puts("V12 confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }
