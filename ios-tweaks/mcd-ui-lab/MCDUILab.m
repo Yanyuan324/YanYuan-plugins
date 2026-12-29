@@ -268,7 +268,7 @@ static void MCDPreview(UIWindow *w, UIViewController *top, NSArray<UIView *> *ro
         [mock removeFromSuperview]; mock=nil;
         if (inactive) { [NSNotificationCenter.defaultCenter removeObserver:inactive]; inactive=nil; }
     };
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 8：均分预览"
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 9：均分预览"
         message:@"仅看布局，不可点击。关闭或约 12 秒后恢复原状。"
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"恢复并关闭" style:UIAlertActionStyleCancel
@@ -328,222 +328,9 @@ static void MCDPreview(UIWindow *w, UIViewController *top, NSArray<UIView *> *ro
     }];
 }
 
-// Foreground-only polling. No method hooks, gesture installation or data-source changes.
-static MCDRequest MCDJob;
-static NSString *MCDLastReport;
-static __weak UIWindow *MCDJobWindow;
-static __weak UIViewController *MCDSettingsOrigin, *MCDPriorTop, *MCDBoundTop;
-static __weak UIView *MCDPriorBar;
-static NSArray<UIView *> *MCDPriorRow;
-static UIButton *MCDHeaderButton;
-static NSTimer *MCDWatcher;
-static __weak UIAlertController *MCDMenu;
-static void MCDOpen(id sender);
-@interface MCDLab8Entry : NSObject
-- (void)open:(id)sender;
-@end
-@implementation MCDLab8Entry
-- (void)open:(id)sender { MCDOpen(sender); }
-@end
-static MCDLab8Entry *MCDTarget;
-
-static void MCDForgetCandidate(void) {
-    MCDPriorRow=nil; MCDPriorBar=nil; MCDPriorTop=nil; MCDJob.candidate=false;
-}
-static void MCDCancel(void) {
-    MCDJob=(MCDRequest){0}; MCDJobWindow=nil; MCDSettingsOrigin=nil;
-    MCDForgetCandidate();
-    if (MCDUndo) MCDUndo();
-}
-static void MCDDetach(void) {
-    [MCDHeaderButton removeFromSuperview];
-    MCDHeaderButton=nil; MCDBoundTop=nil;
-}
-static UIViewController *MCDPage(UIWindow *w) {
-    UIViewController *top=MCDTop(w.rootViewController);
-    if (!w || !top || [top isKindOfClass:UIAlertController.class] ||
-        top.viewIfLoaded.window!=w || top.presentedViewController) return nil;
-    for (UIViewController *p=top;p;p=p.parentViewController)
-        if (p.isBeingPresented || p.isBeingDismissed || p.isMovingFromParentViewController ||
-            p.isMovingToParentViewController || p.transitionCoordinator) return nil;
-    return top;
-}
-// Read only the exact title and seven known menu labels. Labels need not be
-// individually touchable: the real app may route row taps through its container.
 static BOOL MCDSkipText(UIView *v) {
     return [v isKindOfClass:UITextField.class] || [v isKindOfClass:UITextView.class] ||
-           [v isKindOfClass:UISearchBar.class];
-}
-static BOOL MCDLabelOnscreen(UIView *v, UIWindow *w) {
-    if (!MCDLive(v,w)) return NO;
-    CGRect r=MCDRect(v,w);
-    if (CGRectIsEmpty(r) || !CGRectContainsRect(w.bounds,r)) return NO;
-    for (UIView *p=v.superview;p && p!=w;p=p.superview)
-        if (p.clipsToBounds && !CGRectContainsRect(CGRectInset(MCDRect(p,w),-1,-1),r)) return NO;
-    return YES;
-}
-static UILabel *MCDHeader(UIView *v, UIWindow *w, CGRect band, NSUInteger *left, unsigned d) {
-    if (!*left || d>16 || !MCDLive(v,w) || MCDSkipText(v)) return nil;
-    --*left;
-    CGRect r=MCDRect(v,w);
-    if (!CGRectIntersectsRect(r,band)) return nil;
-    if ([v isKindOfClass:UILabel.class] && CGRectContainsPoint(band,CGPointMake(CGRectGetMidX(r),CGRectGetMidY(r))) &&
-        CGRectGetHeight(r)<=52 && [((UILabel *)v).text isEqualToString:@"设置"] &&
-        MCDLabelOnscreen(v,w)) return (UILabel *)v;
-    for (UIView *child in v.subviews.reverseObjectEnumerator) {
-        if (!*left) break;
-        UILabel *t=MCDHeader(child,w,band,left,d+1);
-        if (t) return t;
-    }
-    return nil;
-}
-static void MCDMarkers(UIView *v, UIWindow *w, CGFloat below, unsigned *mask,
-                       CGFloat *ys, CGRect *last, BOOL *duplicate, NSUInteger *left, unsigned d) {
-    if (!*left || *duplicate || d>24 || !MCDLive(v,w) || MCDSkipText(v) || v==MCDHeaderButton) return;
-    --*left;
-    CGRect r=MCDRect(v,w);
-    if (!CGRectIntersectsRect(w.bounds,r) || CGRectGetMaxY(r)<=below ||
-        CGRectGetMinX(r)>CGRectGetWidth(w.bounds)*0.48) return;
-    if (([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIButton.class]) &&
-        CGRectGetMidY(r)>below && CGRectGetMinX(r)<CGRectGetWidth(w.bounds)*0.20 &&
-        MCDLabelOnscreen(v,w)) {
-        NSString *s=MCDTitle(v);
-        unsigned bit=s.length<=12?mcd_settings_label(s.UTF8String):0;
-        if (bit) {
-            for (unsigned i=0;i<MCD_SETTINGS_COUNT;i++) if (bit==(1u<<i)) {
-                if (*mask&bit) {
-                    // A button's title label may duplicate its own title at the same position.
-                    if (fabs(ys[i]-CGRectGetMidY(r))>2) *duplicate=YES;
-                } else {
-                    ys[i]=CGRectGetMidY(r); *mask|=bit;
-                    if (i==MCD_SETTINGS_COUNT-1) *last=r;
-                }
-            }
-        }
-    }
-    for (UIView *child in v.subviews) {
-        if (!*left || *duplicate) break;
-        MCDMarkers(child,w,below,mask,ys,last,duplicate,left,d+1);
-    }
-}
-// The screenshot has a large blank field under the "关于麦当劳APP" row.
-// Reject a candidate intersecting an actual label, image, control, cell or
-// decorated leaf view. Plain container views are not treated as content.
-static BOOL MCDTapGesture(UIView *v);
-static BOOL MCDContentInSlot(UIView *v, UIWindow *w, CGRect q, NSUInteger *budget, unsigned depth) {
-    if (!v || v==MCDHeaderButton || !MCDLive(v,w)) return NO;
-    if (!*budget || depth>24) return YES;
-    --*budget;
-    CGRect r=MCDRect(v,w);
-    if (!CGRectIntersectsRect(r,q)) return NO;
-    if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIControl.class] ||
-        [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UITableViewCell.class] ||
-        [v isKindOfClass:UICollectionViewCell.class] || MCDSkipText(v) ||
-        (v.subviews.count==0 && v.layer.contents) ||
-        (MCDTapGesture(v) && (CGRectContainsRect(q,r) || !v.subviews.count))) return YES;
-    for (UIView *child in v.subviews)
-        if (MCDContentInSlot(child,w,q,budget,depth+1)) return YES;
-    return NO;
-}
-static BOOL MCDTapGesture(UIView *v) {
-    for (UIGestureRecognizer *g in v.gestureRecognizers)
-        if (g.enabled && ([g isKindOfClass:UITapGestureRecognizer.class] ||
-                          [g isKindOfClass:UILongPressGestureRecognizer.class])) return YES;
-    return NO;
-}
-static BOOL MCDSlotSamples(UIView *host, UIWindow *w, CGRect q) {
-    // Inspect the original hierarchy, not the button we are revalidating.
-    UIButton *own=MCDHeaderButton.superview==host?MCDHeaderButton:nil;
-    BOOL old=own.userInteractionEnabled;
-    own.userInteractionEnabled=NO;
-    BOOL safe=YES;
-    UIView *base=nil;
-    for (unsigned i=0;safe && i<3;i++) for (unsigned j=0;safe && j<3;j++) {
-        CGPoint p=CGPointMake(CGRectGetMinX(q)+4+(CGRectGetWidth(q)-8)*i/2,
-                              CGRectGetMinY(q)+4+(CGRectGetHeight(q)-8)*j/2);
-        UIView *hit=[w hitTest:p withEvent:nil];
-        if (!hit || !MCDInside(hit,host) || MCDSkipText(hit) ||
-            [hit isKindOfClass:UIControl.class] || MCDTapGesture(hit)) { safe=NO; break; }
-        for (UIView *a=hit;a && a!=host;a=a.superview)
-            if ([a isKindOfClass:UIControl.class] || [a isKindOfClass:UITableViewCell.class] ||
-                [a isKindOfClass:UICollectionViewCell.class] || MCDTapGesture(a)) { safe=NO; break; }
-        if (base && base!=hit) safe=NO;
-        base=hit;
-    }
-    own.userInteractionEnabled=old;
-    return safe && base!=nil;
-}
-static BOOL MCDBlankRow(UIView *host, UIWindow *w, CGRect last, CGRect *slot) {
-    if (!host || !host.userInteractionEnabled || CGRectIsNull(last) ||
-        !CGAffineTransformIsIdentity(host.transform)) return NO;
-    CGRect bounds=MCDRect(host,w);
-    CGFloat screenWidth=CGRectGetWidth(w.bounds);
-    CGFloat left=CGRectGetMinX(w.bounds)+20;
-    CGFloat bottom=CGRectGetMaxY(w.bounds)-w.safeAreaInsets.bottom;
-    if (screenWidth<240) return NO;
-    // If the first candidate overlaps a tall original row, try two lower
-    // candidates; every slot must independently pass the same safe checks.
-    const CGFloat gaps[]={26,42,58};
-    for (unsigned k=0;k<3;k++) {
-        CGRect q=CGRectMake(left,ceil(CGRectGetMaxY(last)+gaps[k]),screenWidth-40,52);
-        if (!mcd_settings_slot(CGRectGetMaxY(last),CGRectGetMinY(q),CGRectGetHeight(q),bottom) ||
-            !CGRectContainsRect(bounds,q) || !CGRectContainsRect(w.bounds,q)) continue;
-        NSUInteger budget=1200;
-        if (MCDContentInSlot(host,w,q,&budget,0) || !budget || !MCDSlotSamples(host,w,q)) continue;
-        *slot=[host convertRect:q fromView:w];
-        return YES;
-    }
-    return NO;
-}
-static MCDEntry MCDDetect(UIWindow *w, UIViewController *top, UIView **host, CGRect *slot, BOOL *settings) {
-    *settings=NO;
-    if (!top || !w || !MCDLive(top.viewIfLoaded,w)) return MCD_NO_ENTRY;
-    // Native navigation title if available, otherwise a visible centered label
-    // in the top safe-area band. Noninteractive title labels are acceptable.
-    UINavigationController *nav=top.navigationController;
-    UINavigationBar *bar=nav.navigationBar;
-    CGFloat safeTop=w.safeAreaInsets.top, below=0;
-    BOOL titleOK=nav && !nav.navigationBarHidden && MCDLive(bar,w) &&
-        nav.topViewController==top && bar.topItem==top.navigationItem &&
-        [top.navigationItem.title isEqualToString:@"设置"];
-    if (titleOK) below=CGRectGetMaxY(MCDRect(bar,w));
-    else {
-        NSUInteger limit=500;
-        CGRect zone=CGRectMake(CGRectGetMidX(w.bounds)-66,safeTop-4,132,78);
-        UILabel *label=MCDHeader(w,w,zone,&limit,0);
-        if (!label) return MCD_NO_ENTRY;
-        titleOK=YES;
-        below=CGRectGetMaxY(MCDRect(label,w));
-    }
-    unsigned mask=0; CGFloat ys[MCD_SETTINGS_COUNT]={0}; NSUInteger budget=1800;
-    CGRect last=CGRectNull; BOOL duplicate=NO;
-    MCDMarkers(top.viewIfLoaded,w,below,&mask,ys,&last,&duplicate,&budget,0);
-    if (!budget || duplicate || !mcd_settings_match(titleOK,mask) ||
-        !mcd_settings_order(ys,below-12,CGRectGetMaxY(w.bounds)-w.safeAreaInsets.bottom)) {
-        static __weak UIViewController *reported;
-        if (reported!=top) {
-            reported=top;
-            NSLog(@"[MCD_UI8] 识别设置标题；固定菜单掩码%u，重复%d，扫描预算%lu。",mask,duplicate,(unsigned long)budget);
-        }
-        return MCD_NO_ENTRY;
-    }
-    *settings=YES;
-    *host=top.viewIfLoaded;
-    return mcd_entry(true,MCDBlankRow(*host,w,last,slot));
-}
-static void MCDInstall(UIViewController *top, MCDEntry mode, UIView *host, CGRect slot) {
-    if (MCDBoundTop==top && mode==MCD_CUSTOM_ENTRY && MCDHeaderButton.superview==host &&
-        CGRectEqualToRect(MCDHeaderButton.frame,slot)) return;
-    MCDDetach();
-    if (mode!=MCD_CUSTOM_ENTRY || !host) return;
-    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:@"界面精简  ›" forState:UIControlStateNormal];
-    b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
-    b.titleLabel.font=[UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
-    b.accessibilityLabel=@"界面精简";
-    [b addTarget:MCDTarget action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
-    b.frame=slot; MCDHeaderButton=b; MCDBoundTop=top;
-    [host addSubview:b];
+        [v isKindOfClass:UISearchBar.class];
 }
 // Record only an actual UIKit class or a fixed safe category. Never emit
 // controller names, item titles, gesture targets or arbitrary app class names.
@@ -595,130 +382,183 @@ static NSString *MCDDetails(UIWindow *w, UIViewController *top, NSArray<UIView *
     return [s copy];
 }
 
-static void MCDRequestHome(MCDMode mode, UIWindow *w, UIViewController *origin) {
-    if (!origin || !w || MCDActiveWindow()!=w || origin.viewIfLoaded.window!=w ||
-        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
-    MCDCancel();
-    MCDJobWindow=w; MCDSettingsOrigin=origin;
-    mcd_arm(&MCDJob,mode,NSProcessInfo.processInfo.systemUptime);
-    MCDLastReport=nil;
+
+// Three-finger gesture is attached only to the verified, visible home view.
+// No global hooks, original recognizer changes or event forwarding.
+static UILongPressGestureRecognizer *MCDLongPress;
+static __weak UIViewController *MCDGestureTop;
+static __weak UIWindow *MCDGestureWindow;
+static NSTimer *MCDGestureWatch;
+static __weak UIAlertController *MCDGestureMenu;
+static BOOL MCDKeyboard=NO, MCDPressAccepted=NO;
+static NSUInteger MCDGestureGeneration=0;
+static void MCDDetachGesture(void) {
+    MCDPressAccepted=NO;
+    if (MCDLongPress.view) [MCDLongPress.view removeGestureRecognizer:MCDLongPress];
+    MCDLongPress=nil; MCDGestureTop=nil; MCDGestureWindow=nil;
 }
-static void MCDOpen(id sender) {
-    if (!sender || MCDMenu.presentingViewController || MCDUndo) return;
+static BOOL MCDAssistive(void) {
+    return UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning();
+}
+static BOOL MCDHomeContext(UIWindow **outWindow, UIViewController **outTop, NSArray<UIView *> **outRow) {
+    if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
+        MCDKeyboard || MCDAssistive() || MCDUndo || MCDGestureMenu.presentingViewController) return NO;
     UIWindow *w=MCDActiveWindow();
-    UIViewController *top=MCDPage(w);
-    if (!top || top!=MCDBoundTop) { MCDDetach(); return; }
-    UIView *host=nil; CGRect slot=CGRectZero; BOOL settings=NO;
-    MCDEntry mode=MCDDetect(w,top,&host,&slot,&settings);
-    BOOL custom=mode==MCD_CUSTOM_ENTRY && sender==MCDHeaderButton &&
-        MCDHeaderButton.superview==host && CGRectEqualToRect(MCDHeaderButton.frame,slot);
-    if (!settings || !custom) { MCDDetach(); return; }
-    MCDForgetCandidate();
-    NSString *status=MCDLastReport ?: @"暂无诊断";
-    if (mcd_pending(&MCDJob,NSProcessInfo.processInfo.systemUptime))
-        status=MCDJob.mode==MCD_READ?@"已预约首页诊断":@"已预约均分预览";
-    NSString *message=[NSString stringWithFormat:
-        @"预约后请在 45 秒内回到首页顶部，停留约 3 秒。再来这里查看诊断。均分仅预览，不可点击。\n\n%@",status];
-    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"界面精简 · 实验 8"
-        message:message preferredStyle:UIAlertControllerStyleAlert];
-    __weak UIWindow *window=w;
-    __weak UIViewController *origin=top;
-    [menu addAction:[UIAlertAction actionWithTitle:@"预约首页诊断" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *a){ MCDRequestHome(MCD_READ,window,origin); }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"预约均分视觉预览（12 秒）" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *a){ MCDRequestHome(MCD_PREVIEW,window,origin); }]];
-    if (MCDLastReport.length)
-        [menu addAction:[UIAlertAction actionWithTitle:@"复制上次诊断" style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *a){
-                NSString *report=MCDLastReport;
-                if (report.length) [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text":report}]
-                    options:@{UIPasteboardOptionLocalOnly:@YES,
-                              UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:180]}];
-            }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"还原并取消预约" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *a){ MCDCancel(); MCDLastReport=@"已取消，未保留实验布局。"; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-    MCDMenu=menu;
+    UIViewController *top=MCDPresenter(w);
+    if (!w || !top || !MCDLive(top.viewIfLoaded,w) || !top.viewIfLoaded.userInteractionEnabled) return NO;
+    // Known home markers PLUS the observed original tab row, with first tab selected.
+    // Both markers must belong to the exact host on which the gesture is installed.
+    if (top.tabBarController && top.tabBarController.selectedIndex!=0) return NO;
+    NSArray<UIView *> *row=MCDVerifiedRow(w,YES,nil);
+    if (!row || !MCDStillBound(w,(UITabBar *)row.firstObject.superview,row)) return NO;
+    if (!MCDAtHome(w,top)) return NO;
+    if (outWindow) *outWindow=w;
+    if (outTop) *outTop=top;
+    if (outRow) *outRow=row;
+    return YES;
+}
+static BOOL MCDTouchSafe(UIView *v, UIView *host, UIWindow *w, CGPoint p) {
+    if (!host || !w || !v || !MCDInside(v,host) || !CGRectContainsPoint(MCDRect(host,w),p)) return NO;
+    // Avoid status bar/navigation, the original tab bar, and interactive controls.
+    CGRect b=w.bounds;
+    if (p.y<CGRectGetMinY(b)+w.safeAreaInsets.top+48 ||
+        p.y>CGRectGetMaxY(b)-w.safeAreaInsets.bottom-54) return NO;
+    for (UIView *q=v;q;q=q.superview) {
+        if (MCDSkipText(q) || [q isKindOfClass:UIControl.class] ||
+            [q isKindOfClass:UITabBar.class] || [q isKindOfClass:UINavigationBar.class] ||
+            [NSStringFromClass(q.class) hasPrefix:@"WKWebView"]) return NO;
+        if (q==host) return YES;
+        for (UIGestureRecognizer *g in q.gestureRecognizers)
+            if (g.enabled && ([g isKindOfClass:UITapGestureRecognizer.class] ||
+                              [g isKindOfClass:UILongPressGestureRecognizer.class])) return NO;
+    }
+    return NO;
+}
+static BOOL MCDGestureCurrent(UIWindow **w, UIViewController **top, NSArray<UIView *> **row) {
+    UIWindow *window=nil; UIViewController *page=nil; NSArray<UIView *> *items=nil;
+    BOOL home=MCDHomeContext(&window,&page,&items);
+    BOOL own=home && window==MCDGestureWindow && page==MCDGestureTop &&
+        MCDLongPress && MCDLongPress.view==page.viewIfLoaded;
+    if (!mcd_gesture_allowed(UIApplication.sharedApplication.applicationState==UIApplicationStateActive,
+            home,own,!MCDGestureMenu.presentingViewController && !MCDUndo,MCDKeyboard,MCDAssistive())) return NO;
+    if (w) *w=window; if (top) *top=page; if (row) *row=items;
+    return YES;
+}
+static void MCDShowGestureMenu(UIWindow *w, UIViewController *top, NSArray<UIView *> *row) {
+    if (!w || !top || !row || MCDGestureMenu.presentingViewController || MCDUndo) return;
+    UIViewController *root=w.rootViewController;
+    NSString *report=MCDDetails(w,top,row);
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"界面精简 · 实验 9"
+        message:@"首页三指长按入口已触发。均分目前仅可预览；点击诊断可复制底栏控件映射。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [menu addAction:[UIAlertAction actionWithTitle:@"均分视觉预览（12 秒）" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *act){
+            NSUInteger generation=MCDGestureGeneration;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                if (generation!=MCDGestureGeneration) return;
+                UIWindow *active=nil; UIViewController *current=nil; NSArray<UIView *> *live=nil;
+                if (!MCDHomeContext(&active,&current,&live) || active!=w || current!=top ||
+                    w.rootViewController!=root || !MCDSameItems(row,live)) return;
+                MCDPreview(w,top,live);
+            });
+        }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"复制底栏诊断" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *act){
+            [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text":report}]
+                options:@{UIPasteboardOptionLocalOnly:@YES,
+                          UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:180]}];
+        }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"还原并关闭" style:UIAlertActionStyleCancel
+        handler:^(__unused UIAlertAction *act){ if (MCDUndo) MCDUndo(); }]];
+    MCDGestureMenu=menu;
     [top presentViewController:menu animated:YES completion:nil];
 }
-
-static void MCDTick(void) {
-    if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
-    double now=NSProcessInfo.processInfo.systemUptime;
-    UIWindow *w=MCDActiveWindow();
-    if (MCDJob.mode!=MCD_IDLE && (!w || w!=MCDJobWindow || !mcd_pending(&MCDJob,now))) {
-        MCDLastReport=(!w || w!=MCDJobWindow)?@"窗口变化，预约已取消。":@"未在时限内确认首页和底栏，请重新预约。";
-        MCDCancel();
+@interface MCDLab9Gesture : NSObject <UIGestureRecognizerDelegate>
+- (void)longPress:(UILongPressGestureRecognizer *)g;
+@end
+@implementation MCDLab9Gesture
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if (g!=MCDLongPress || !MCDGestureTop || MCDKeyboard || MCDAssistive() ||
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
+        MCDGestureMenu.presentingViewController || MCDUndo) return NO;
+    UIWindow *w=MCDGestureWindow;
+    return w && MCDTouchSafe(touch.view,g.view,w,[touch locationInView:w]);
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    UIWindow *w=nil; UIViewController *top=nil;
+    if (g!=MCDLongPress || !MCDGestureCurrent(&w,&top,NULL)) return NO;
+    if (!mcd_three_finger_eligible((unsigned)g.numberOfTouches,YES)) return NO;
+    for (NSUInteger i=0;i<g.numberOfTouches;i++) {
+        CGPoint p=[g locationOfTouch:i inView:w];
+        if (!MCDTouchSafe([w hitTest:p withEvent:nil],top.viewIfLoaded,w,p)) return NO;
     }
-    if (MCDMenu.presentingViewController || MCDUndo) { MCDForgetCandidate(); return; }
-    UIViewController *top=MCDPage(w);
-    UIView *host=nil; CGRect slot=CGRectZero; BOOL settings=NO;
-    MCDEntry entry=MCDDetect(w,top,&host,&slot,&settings);
-    if (settings) {
-        MCDForgetCandidate();
-        if (entry==MCD_NO_ENTRY) {
-            static __weak UIViewController *reported;
-            if (reported!=top) {
-                reported=top;
-                NSLog(@"[MCD_UI8] 已确认设置页，但关于项下方的空白区域未通过安全检查。");
-            }
-        }
-        MCDInstall(top,entry,host,slot);
-        return;
-    }
-    if (MCDBoundTop || MCDHeaderButton) MCDDetach();
-    if (MCDJob.mode==MCD_IDLE) return;
-    NSArray<UIView *> *row=nil;
-    UITabBar *bar=nil;
-    // Do not scan page labels until the system bar reports its first tab.
-    if (top && top!=MCDSettingsOrigin && MCDPresenter(w)==top &&
-        (!top.tabBarController || top.tabBarController.selectedIndex==0)) {
-        row=MCDVerifiedRow(w,YES,nil);
-        bar=(UITabBar *)row.firstObject.superview;
-        if (!bar.items.count || bar.selectedItem!=bar.items.firstObject ||
-            !MCDAtHome(w,top)) row=nil;
-    }
-    BOOL same=row && top==MCDPriorTop && bar==MCDPriorBar && MCDSameItems(MCDPriorRow,row);
-    MCDMode run=mcd_step(&MCDJob,now,w==MCDJobWindow,settings,row!=nil,same);
-    if (!row) { MCDForgetCandidate(); return; }
-    if (run==MCD_IDLE) { MCDPriorTop=top; MCDPriorBar=bar; MCDPriorRow=row; return; }
-    MCDCancel();
-    if (MCDActiveWindow()!=w || MCDPresenter(w)!=top || !MCDStillBound(w,bar,row)) {
-        MCDLastReport=@"页面变化，已取消。"; return;
-    }
-    if (run==MCD_READ) MCDLastReport=MCDDetails(w,top,row);
-    if (run==MCD_PREVIEW) {
-        MCDLastReport=@"已请求限时预览，只有弹窗显示时才会展示布局。";
-        MCDPreview(w,top,row);
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    // Never require original recognizers to fail or reconfigure them.
+    return g==MCDLongPress && other!=MCDLongPress;
+}
+- (void)longPress:(UILongPressGestureRecognizer *)g {
+    if (g!=MCDLongPress) return;
+    if (g.state==UIGestureRecognizerStateBegan) {
+        MCDPressAccepted=MCDGestureCurrent(NULL,NULL,NULL);
+    } else if (g.state==UIGestureRecognizerStateEnded) {
+        BOOL accepted=MCDPressAccepted; MCDPressAccepted=NO;
+        UIWindow *w=nil; UIViewController *top=nil; NSArray<UIView *> *row=nil;
+        if (accepted && MCDGestureCurrent(&w,&top,&row)) MCDShowGestureMenu(w,top,row);
+    } else if (g.state==UIGestureRecognizerStateCancelled || g.state==UIGestureRecognizerStateFailed) {
+        MCDPressAccepted=NO;
     }
 }
-static void MCDResume(void) {
-    if (MCDWatcher || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
-    if (!MCDTarget) {
-        MCDTarget=[MCDLab8Entry new];
-        NSLog(@"[MCD_UI8] 已启用设置页识别。若无入口，请核对七项菜单和底部空白。");
-    }
-    MCDWatcher=[NSTimer scheduledTimerWithTimeInterval:1.25 repeats:YES block:^(__unused NSTimer *t){ MCDTick(); }];
+@end
+static MCDLab9Gesture *MCDGestureTarget;
+static void MCDGestureTick(void) {
+    UIWindow *w=nil; UIViewController *top=nil;
+    if (!MCDHomeContext(&w,&top,NULL)) { MCDDetachGesture(); return; }
+    UIView *host=top.viewIfLoaded;
+    if (MCDLongPress && MCDLongPress.view==host && MCDGestureTop==top && MCDGestureWindow==w) return;
+    MCDDetachGesture();
+    if (!MCDGestureTarget) MCDGestureTarget=[MCDLab9Gesture new];
+    UILongPressGestureRecognizer *g=[[UILongPressGestureRecognizer alloc] initWithTarget:MCDGestureTarget action:@selector(longPress:)];
+    g.numberOfTouchesRequired=3;
+    g.minimumPressDuration=1.0;
+    g.allowableMovement=12.0;
+    g.cancelsTouchesInView=NO;
+    g.delaysTouchesBegan=NO;
+    g.delaysTouchesEnded=NO;
+    g.delegate=MCDGestureTarget;
+    MCDLongPress=g; MCDGestureTop=top; MCDGestureWindow=w;
+    [host addGestureRecognizer:g];
 }
-static void MCDPause(void) {
-    [MCDWatcher invalidate]; MCDWatcher=nil;
-    if (MCDJob.mode!=MCD_IDLE) MCDLastReport=@"离开前台，预约已取消。";
-    MCDCancel(); MCDDetach();
+static void MCDGestureResume(void) {
+    if (MCDGestureWatch || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
+    MCDGestureTick();
+    MCDGestureWatch=[NSTimer scheduledTimerWithTimeInterval:1.25 repeats:YES block:^(__unused NSTimer *t){ MCDGestureTick(); }];
 }
-
+static void MCDGesturePause(void) {
+    ++MCDGestureGeneration;
+    [MCDGestureWatch invalidate]; MCDGestureWatch=nil;
+    MCDDetachGesture();
+    if (MCDUndo) MCDUndo();
+}
 __attribute__((constructor)) static void MCDStart(void) {
     @autoreleasepool {
         NSString *bundle=NSBundle.mainBundle.bundleIdentifier;
         NSString *version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
         NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
-        if (![bundle isEqualToString:@MCD_TARGET_BUNDLE_ID] || ![version isEqualToString:@MCD_TARGET_VERSION] || ![build isEqualToString:@MCD_TARGET_BUILD]) return;
+        if (![bundle isEqualToString:@MCD_TARGET_BUNDLE_ID] || ![version isEqualToString:@MCD_TARGET_VERSION] ||
+            ![build isEqualToString:@MCD_TARGET_BUILD]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
-            [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
-                queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){ MCDResume(); }];
-            [center addObserverForName:UIApplicationWillResignActiveNotification object:nil
-                queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){ MCDPause(); }];
-            MCDResume();
+            [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note){ MCDGestureResume(); }];
+            [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note){ MCDGesturePause(); }];
+            [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; ++MCDGestureGeneration; MCDDetachGesture(); }];
+            [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; }];
+            MCDGestureResume();
         });
     }
 }

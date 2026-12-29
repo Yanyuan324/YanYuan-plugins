@@ -123,5 +123,15 @@ int main(void) {
         job=(MCDRequest){0};
         assert(!mcd_step(&job,11,true,false,true,true));
     }
-    puts("V8 passed: 53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    unsigned pass=0;
+    for (unsigned i=0;i<64;i++) {
+        bool ok=mcd_gesture_allowed(i&1,i&2,i&4,i&8,i&16,i&32);
+        assert(ok==(i==15)); pass+=ok;
+    }
+    assert(pass==1);
+    for (unsigned i=0;i<7;i++) {
+        assert(mcd_three_finger_eligible(i,true)==(i==3));
+        assert(!mcd_three_finger_eligible(i,false));
+    }
+    puts("V9 three-finger gesture passed: 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

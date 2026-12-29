@@ -93,6 +93,14 @@ static inline MCDMode mcd_step(MCDRequest *s,double now,bool sameWindow,
     s->candidate=ok;
     return MCD_IDLE;
 }
+// No gesture outside a verified foreground home, during editing or accessibility modes.
+static inline bool mcd_gesture_allowed(bool active,bool home,bool sameHost,bool quiet,
+                                        bool keyboard,bool assistive) {
+    return active && home && sameHost && quiet && !keyboard && !assistive;
+}
+static inline bool mcd_three_finger_eligible(unsigned touches,bool safePoint) {
+    return touches==3 && safePoint;
+}
 static inline double mcd_preview_center(double width, bool mine) {
     return width*(mine ? 0.75 : 0.25);
 }
