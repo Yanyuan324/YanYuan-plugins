@@ -101,6 +101,23 @@ static inline bool mcd_gesture_allowed(bool active,bool home,bool sameHost,bool 
 static inline bool mcd_three_finger_eligible(unsigned touches,bool safePoint) {
     return touches==3 && safePoint;
 }
+enum { MCD_DIAG_MAX_PAGES=5, MCD_DIAG_MAX_NODES=900 };
+static inline bool mcd_diagnostic_capacity(size_t pages,size_t nodes) {
+    return pages<MCD_DIAG_MAX_PAGES && nodes<MCD_DIAG_MAX_NODES;
+}
+// Never report arbitrary text: fixed user-visible feature categories only.
+static inline int mcd_ui_label(const char *s) {
+    if (!s) return 0;
+    MCDTabKind tab=mcd_tab_kind(s);
+    if (tab!=MCD_UNKNOWN) return (int)tab;
+    unsigned setting=mcd_settings_label(s);
+    if (setting) for(unsigned i=0;i<MCD_SETTINGS_COUNT;i++) if(setting==(1u<<i)) return 10+i;
+    static const char *const known[]={"设置","麦乐送","到店取餐","甜品站","麦咖啡","麦麦日历","亲子乐园",
+        "车道取餐","派对预定","派对预订","企业团餐","更多优惠","去领取","领券","会员日领券",
+        "麦当劳APP更便宜！","麦当劳APP更便宜!","麦当劳APP更便宜","我的优惠券"};
+    for(unsigned i=0;i<sizeof known/sizeof *known;i++) if(!strcmp(s,known[i])) return 30+i;
+    return 0;
+}
 static inline double mcd_preview_center(double width, bool mine) {
     return width*(mine ? 0.75 : 0.25);
 }
