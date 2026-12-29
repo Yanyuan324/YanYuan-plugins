@@ -1768,19 +1768,11 @@ static void MCDObserveRootLayout(UIViewController *root){
 static void MCDRefreshBinding(void) {
     // App switcher snapshot retains the current UI; never mutate it inactive.
     if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    MCDBadgeObserveAccountBoundary();
     if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending)return;
     // Do not detach a live recognizer or move its view during a recognized long press.
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
-    // An actual login/account-switch controller is an identity boundary.
-    // No login request, credentials, or account fields are read here.
-    if(top&&MCDBadgeCurrentOwner){
-        BOOL login=NO;
-        for(UIViewController *c=top;c&&!login;c=c.parentViewController)
-            for(NSString *title in @[c.title?:@"",c.navigationItem.title?:@""])
-                if([title containsString:@"登录"]||[title containsString:@"切换账号"]||[title containsString:@"切换账户"]){login=YES;break;}
-        if(login)MCDBadgeForgetOwner();
-    }
     // Respect an ongoing badge carousel gesture, including UIKit's
     // transient layout while scrolling. Never rebuild its parent mid-swipe.
     if(MCDBadgeInteractionActive(w)&&(!top||(!MCDSensitiveController(top)&&MCDIsMine(top))))return;

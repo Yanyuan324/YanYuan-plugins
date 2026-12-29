@@ -10,8 +10,10 @@ static NSUInteger MCDBadgeAPIGeneration;
 static NSMutableArray<NSDictionary *> *MCDBadgeAPIQueue;
 static NSMutableDictionary<NSString *,NSNumber *> *MCDBadgeAPIAttempts;
 static NSURLSession *MCDBadgeImageSession;
+static BOOL MCDBadgeLoginBoundary=NO,MCDBadgePreviewInvalidated=NO;
+static void MCDBadgeObserveAccountBoundary(void);
 static BOOL MCDBadgeAPIAllowed(void){
-    return MCDBadgeShowcaseEnabled&&MCDBadgeNetEnabled()&&!MCDArmed&&
+    return MCDBadgeShowcaseEnabled&&MCDBadgeNetEnabled()&&!MCDBadgeLoginBoundary&&!MCDArmed&&
         UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
 }
 static BOOL MCDBadgePngShape(NSData *data){
@@ -92,12 +94,54 @@ static void MCDBadgeNetCancel(void){
 }
 static void MCDBadgeForgetOwner(void){
     MCDBadgeNetCancel();MCDBadgeNetBumpEpoch();MCDBadgeAPIStateEpoch=atomic_load(&MCDBadgeNetEpoch);
-    MCDBadgeCurrentOwner=nil;MCDBadgeCache=nil;MCDRestoreBadgePreview();
+    MCDBadgeCurrentOwner=nil;MCDBadgeCache=nil;MCDBadgePreviewInvalidated=YES;
+    // Do not mutate the switcher snapshot while inactive. In-memory
+    // ownership and all asynchronous tickets are invalidated immediately.
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){
+        MCDRestoreBadgePreview();MCDBadgePreviewInvalidated=NO;
+    }
     MCDBadgeNetCatalog=nil;MCDBadgeNetExpected=0;MCDBadgeAPIList=nil;MCDBadgeAPIBag=nil;MCDBadgeAPIOwner=nil;
     MCDBadgeAPIAttempts=nil;[MCDBadgeNetDetails removeAllObjects];MCDBadgeUpdateStatus();
 }
+static BOOL MCDBadgeNativeLoginController(UIViewController *controller){
+    if(!controller)return NO;
+    for(UIViewController *c=controller;c;c=c.parentViewController){
+        for(NSString *title in @[c.title?:@"",c.navigationItem.title?:@""])
+            if([title containsString:@"登录"]||[title containsString:@"切换账号"]||[title containsString:@"切换账户"])return YES;
+        Class cls=object_getClass(c);const char *image=class_getImageName(cls);
+        NSString *prefix=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
+        if(image&&[[NSString stringWithUTF8String:image] hasPrefix:prefix]){
+            NSString *name=NSStringFromClass(cls);
+            if([name hasSuffix:@"LoginViewController"]||[name hasSuffix:@"LoginVC"]||[name hasSuffix:@"AccountSwitchViewController"])return YES;
+        }
+    }
+    return NO;
+}
+static void MCDBadgeObserveAccountBoundary(void){
+    if(!NSThread.isMainThread||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    if(MCDBadgePreviewInvalidated){MCDRestoreBadgePreview();MCDBadgePreviewInvalidated=NO;}
+    if(!MCDBadgeNetEnabled())return;
+    // The raw native controller chain deliberately does not use
+    // MCDDiagnosticPresenter: sheets/keyboards/transitions are valid
+    // login boundaries even when no diagnostic page is available.
+    BOOL found=NO,login=NO;
+    for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
+        if(![scene isKindOfClass:UIWindowScene.class]||scene.activationState!=UISceneActivationStateForegroundActive)continue;
+        for(UIWindow *window in ((UIWindowScene *)scene).windows){
+            if(window==MCDPanel||window.hidden||window.alpha<.05||window.windowLevel!=UIWindowLevelNormal||!window.rootViewController)continue;
+            UIViewController *top=MCDTop(window.rootViewController);
+            if(!top)continue;found=YES;
+            if(MCDBadgeNativeLoginController(top)){login=YES;break;}
+        }
+        if(login)break;
+    }
+    if(!found)return;
+    if(login&&!MCDBadgeLoginBoundary){
+        MCDBadgeLoginBoundary=YES;MCDBadgeForgetOwner();
+    }else if(!login&&MCDBadgeLoginBoundary)MCDBadgeLoginBoundary=NO;
+}
 static void MCDBadgeNetDeactivate(void){
-    MCDBadgeNetSetEnabled(NO);MCDBadgeForgetOwner();
+    MCDBadgeNetSetEnabled(NO);MCDBadgeLoginBoundary=NO;MCDBadgeForgetOwner();
 }
 static BOOL MCDBadgeAPIKnownScene(UIViewController *top){
     if(!top||MCDSensitiveController(top))return NO;
@@ -111,10 +155,22 @@ static BOOL MCDBadgeAPIKnownScene(UIViewController *top){
     }
     return selected==top;
 }
-static void MCDBadgeConfirmOwner(NSString *owner){
-    if(!owner.length)return;
-    if(MCDBadgeCurrentOwner&&![MCDBadgeCurrentOwner isEqual:owner])MCDBadgeForgetOwner();
-    if(!MCDBadgeCurrentOwner){MCDBadgeCurrentOwner=[owner copy];MCDBadgeCache=nil;MCDLoadBadgeCache();MCDBadgeUpdateStatus();}
+static BOOL MCDBadgeCatalogMatchesBag(NSArray *list,NSDictionary *bag){
+    if(!list||!bag||list.count!=bag.count)return NO;
+    for(NSDictionary *item in list)if(![bag[item[@"material"]] isEqual:item[@"name"]])return NO;
+    return YES;
+}
+static BOOL MCDBadgeConfirmFirstOwner(NSString *owner,NSDictionary *confirmingBag){
+    if(!owner.length||MCDBadgeLoginBoundary||!MCDBadgeAPIAllowed())return NO;
+    if(MCDBadgeCurrentOwner)return [MCDBadgeCurrentOwner isEqual:owner];
+    // First identity establishes a new epoch too. Retain only the
+    // confirming bag and exact public catalog that agrees with that bag;
+    // never carry pre-confirmation detail dates or in-flight callbacks.
+    NSArray *matched=MCDBadgeCatalogMatchesBag(MCDBadgeAPIList,confirmingBag)?MCDBadgeAPIList:nil;
+    MCDBadgeForgetOwner();
+    MCDBadgeCurrentOwner=[owner copy];MCDBadgeAPIList=matched;
+    if(confirmingBag){MCDBadgeAPIBag=confirmingBag;MCDBadgeAPIOwner=MCDBadgeCurrentOwner;}
+    MCDBadgeNetDetails=[NSMutableDictionary dictionary];MCDLoadBadgeCache();MCDBadgeUpdateStatus();return YES;
 }
 static void MCDBadgeNetContinue(void){
     if(!MCDBadgeAPIAllowed()||!MCDBadgeCurrentOwner||![MCDBadgeCurrentOwner isEqual:MCDBadgeAPIOwner]||
@@ -174,26 +230,28 @@ static void MCDBadgeApplyAPI(void){
     MCDBadgeSaveCache();MCDBadgeNetContinue();
 }
 static void MCDBadgeNetReceive(NSDictionary *clean,unsigned ticket){
+    if(!MCDBadgeShowcaseEnabled||!MCDBadgeNetEnabled()||ticket!=atomic_load(&MCDBadgeNetEpoch))return;
+    // Identity conflicts invalidate immediately even if the app is inactive,
+    // while a fresh owner is only installed in a live, non-login context.
+    NSString *identity=clean[@"identity"],*bagOwner=clean[@"bag"]?clean[@"owner"]:nil;
+    if(MCDBadgeCurrentOwner&&(clean[@"identityAbsent"]||
+       (identity&&![MCDBadgeCurrentOwner isEqual:identity])||
+       (bagOwner&&![MCDBadgeCurrentOwner isEqual:bagOwner]))){MCDBadgeForgetOwner();return;}
+    if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    MCDBadgeObserveAccountBoundary();
     if(!MCDBadgeAPIAllowed()||ticket!=atomic_load(&MCDBadgeNetEpoch))return;
     if(MCDBadgeAPIStateEpoch!=ticket){
         MCDBadgeNetCancel();MCDBadgeAPIStateEpoch=ticket;MCDBadgeAPIList=nil;MCDBadgeAPIBag=nil;MCDBadgeAPIOwner=nil;
         MCDBadgeNetCatalog=nil;MCDBadgeNetExpected=0;MCDBadgeNetDetails=[NSMutableDictionary dictionary];
     }
-    NSString *identity=clean[@"identity"];
     if(identity){
-        MCDBadgeConfirmOwner(identity);
-        return;
+        MCDBadgeConfirmFirstOwner(identity,nil);return;
     }
-    if(clean[@"identityAbsent"]){if(MCDBadgeCurrentOwner)MCDBadgeForgetOwner();return;}
+    if(clean[@"identityAbsent"])return;
     if(clean[@"library"])MCDBadgeAPIList=clean[@"library"];
     if(clean[@"bag"]){
-        NSString *owner=clean[@"owner"];
-        // A bag that disagrees with the verified portal identity could be
-        // a delayed response. Hide immediately, invalidate requests, and
-        // wait for fresh account confirmation rather than switching back.
-        if(MCDBadgeCurrentOwner&&![MCDBadgeCurrentOwner isEqual:owner]){MCDBadgeForgetOwner();return;}
-        MCDBadgeConfirmOwner(owner);
-        MCDBadgeAPIBag=clean[@"bag"];MCDBadgeAPIOwner=owner;
+        if(!MCDBadgeConfirmFirstOwner(bagOwner,clean[@"bag"]))return;
+        MCDBadgeAPIBag=clean[@"bag"];MCDBadgeAPIOwner=bagOwner;
     }
     NSDictionary *detail=clean[@"detail"];
     if(detail&&MCDBadgeCurrentOwner&&[MCDBadgeAPIOwner isEqual:MCDBadgeCurrentOwner]&&
