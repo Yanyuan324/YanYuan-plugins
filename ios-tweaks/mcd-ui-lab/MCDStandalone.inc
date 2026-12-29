@@ -138,7 +138,7 @@ static NSString *MCDStandaloneSymbol(MCDTabKind kind,BOOL selected){
 static void MCDStandaloneButtonStyle(UIButton *button,NSString *title,BOOL selected) {
     UIButtonConfiguration *cfg=[UIButtonConfiguration plainButtonConfiguration];
     cfg.attributedTitle=[[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:MCDStandaloneTwoMode?13:11 weight:UIFontWeightSemibold]}];
-    cfg.image=[UIImage systemImageNamed:MCDStandaloneSymbol(MCDKind(title),selected) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:MCDStandaloneTwoMode?22:20 weight:UIFontWeightSemibold]];
+    cfg.image=[UIImage systemImageNamed:MCDStandaloneSymbol(MCDKind(title),selected) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:MCDStandaloneTwoMode?22:20 weight:UIImageSymbolWeightSemibold]];
     cfg.imagePlacement=NSDirectionalRectEdgeTop;cfg.imagePadding=3;
     cfg.baseForegroundColor=selected?[UIColor colorWithRed:0.70 green:0.42 blue:0.04 alpha:1]:UIColor.labelColor;
     cfg.contentInsets=NSDirectionalEdgeInsetsMake(2,2,2,2);
