@@ -165,17 +165,6 @@ static void MCDBadgeRouteRecord(NSUInteger slot,id receiver,id argument){
     NSMutableDictionary *event=[@{@"selector":NSStringFromSelector(hook.sel)?:@"",
         @"receiverClass":NSStringFromClass(hook.cls)?:@"",@"receiverId":MCDBadgeObjectIdentity(receiver),
         @"argumentClass":argument?NSStringFromClass([argument class]):@"nil",@"argumentId":MCDBadgeObjectIdentity(argument)} mutableCopy];
-    if(slot==0&&[receiver isKindOfClass:UIView.class]&&[argument isKindOfClass:UIButton.class]){
-        UIView *card=receiver;NSString *name=nil,*date=nil;
-        if(MCDInside(argument,card)&&fabs(card.bounds.size.width-123)<8&&fabs(card.bounds.size.height-162)<8){
-            for(UIView *v in card.subviews){
-                if([v isKindOfClass:UILabel.class]&&fabs(CGRectGetMinY(v.frame)-126)<7)name=MCDBadgeSafeName(MCDTitle(v));
-                if([v isMemberOfClass:UIView.class])for(UIView *child in v.subviews)
-                    if([child isKindOfClass:UILabel.class]&&MCDBadgeLit(MCDTitle(child)))date=MCDTitle(child);
-            }
-            if(name.length&&date.length){event[@"visibleBadgeName"]=name;event[@"visibleLitDate"]=date;}
-        }
-    }
     [MCDBadgeEvents addObject:event];
 }
 static void MCDBadgeRouteForward(NSUInteger slot,id receiver,SEL cmd,id argument){

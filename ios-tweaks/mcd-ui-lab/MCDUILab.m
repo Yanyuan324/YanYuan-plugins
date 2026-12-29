@@ -512,14 +512,16 @@ static void MCDFinishNow(void) {
     UIViewController *top=MCDDiagnosticPresenter(w);
     if (!top || MCDSensitiveController(top)) { MCDSetStatus(@"返回公开页后再导出"); return; }
     MCDFinished=YES;
+    MCDBadgeRouteObservationStop();
     NSMutableArray<NSData *> *parts=[NSMutableArray array];
     NSData *data=MCDReportData();
     const NSUInteger maxPart=4*1024*1024;
     if (data.length && data.length<=maxPart) [parts addObject:data];
     else for (NSUInteger i=0;i<MCDPages.count;i++) {
-        NSData *part=[NSJSONSerialization dataWithJSONObject:@{@"schema":@"mcd-ui-diagnostic-11",
-            @"part":@(i+1),@"totalParts":@(MCDPages.count),@"labelLegend":MCDKnownNames(),@"pages":@[MCDPages[i]]}
-            options:NSJSONWritingSortedKeys error:nil];
+        NSMutableDictionary *chunk=[@{@"schema":@"mcd-ui-diagnostic-11",
+            @"part":@(i+1),@"totalParts":@(MCDPages.count),@"labelLegend":MCDKnownNames(),@"pages":@[MCDPages[i]]} mutableCopy];
+        if(MCDBadgeRouteProbeEnabled)chunk[@"badgeRouteEvents"]=MCDBadgeRouteObservationEvents();
+        NSData *part=[NSJSONSerialization dataWithJSONObject:chunk options:NSJSONWritingSortedKeys error:nil];
         if (!part.length || part.length>maxPart) { [parts removeAllObjects]; break; }
         [parts addObject:part];
     }

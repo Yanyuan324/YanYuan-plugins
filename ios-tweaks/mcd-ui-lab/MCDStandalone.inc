@@ -64,12 +64,45 @@ static BOOL MCDStandaloneSafeRoot(UIWindow *w,UIViewController *top){
         MCDTabs(top)==MCDStandaloneOwner&&MCDStandaloneModel(MCDStandaloneOwner)&&
         MCDStandaloneRootSelected(MCDStandaloneOwner,top);
 }
+// Discover actual native tab controls rather than assuming equal hit regions.
+// Fail closed when the system changes its native hierarchy or title mapping.
+static void MCDStandaloneCollectNativeControls(UIView *v,UIWindow *w,NSMutableArray<UIControl *> *out,NSUInteger depth,NSUInteger *budget){
+    if(!v||depth>12||!*budget||!MCDLive(v,w))return;--*budget;
+    if([v isKindOfClass:UIControl.class]&&[NSStringFromClass(v.class) isEqualToString:@"UITabBarButton"]){
+        UIControl *c=(UIControl *)v;
+        if(c.enabled&&c.userInteractionEnabled)[out addObject:c];
+        return;
+    }
+    for(UIView *child in v.subviews)MCDStandaloneCollectNativeControls(child,w,out,depth+1,budget);
+}
+static NSArray<UIControl *> *MCDStandaloneNativeControls(UIWindow *w,UITabBar *bar){
+    if(!w||!bar||!MCDLive(bar,w)||bar.items.count!=MCDStandaloneTitles.count)return nil;
+    for(NSUInteger i=0;i<bar.items.count;i++)if(![bar.items[i].title isEqualToString:MCDStandaloneTitles[i]])return nil;
+    NSMutableArray<UIControl *> *controls=[NSMutableArray array];NSUInteger budget=300;
+    MCDStandaloneCollectNativeControls(bar,w,controls,0,&budget);
+    if(!budget||controls.count!=bar.items.count)return nil;
+    [controls sortUsingComparator:^NSComparisonResult(UIControl *a,UIControl *b){
+        CGFloat x=CGRectGetMidX(MCDRect(a,w)),y=CGRectGetMidX(MCDRect(b,w));
+        return x<y?NSOrderedAscending:x>y?NSOrderedDescending:NSOrderedSame;
+    }];
+    CGFloat last=-CGFLOAT_MAX;
+    for(NSUInteger i=0;i<controls.count;i++){
+        UIControl *c=controls[i];CGRect rect=MCDRect(c,w);
+        if(CGRectIsEmpty(rect)||CGRectGetMidX(rect)<=last||!CGRectContainsRect(CGRectInset(MCDRect(bar,w),-2,-2),rect))return nil;
+        NSString *title=c.accessibilityLabel;
+        if(title.length&&![title isEqualToString:MCDStandaloneTitles[i]])return nil;
+        CGPoint p=CGPointMake(CGRectGetMidX(rect),CGRectGetMidY(rect));
+        if(!MCDInside([w hitTest:p withEvent:nil],c))return nil;
+        last=CGRectGetMidX(rect);
+    }
+    return controls;
+}
 static BOOL MCDStandaloneContext(UIWindow *w, UIViewController *top) {
     UITabBar *bar=MCDStandaloneSwiftBar();
     return !MCDStandalonePending&&MCDStandaloneSafeRoot(w,top)&&MCDStandalonePanel&&
         MCDStandalonePanel.superview==MCDStandaloneOwner.viewIfLoaded&&MCDLive(MCDStandalonePanel,w)&&
         MCDStandaloneOwnsHidden&&MCDStandaloneNativeGone(MCDStandaloneOwner,w)&&
-        bar&&MCDLive(bar,w)&&bar.items.count==MCDStandaloneIndexes.count;
+        bar&&MCDStandaloneNativeControls(w,bar).count==MCDStandaloneIndexes.count;
 }
 static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top) {
     return MCDStandaloneContext(w,top)?MCDStandalonePanel:nil;
@@ -77,12 +110,11 @@ static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top) {
 static BOOL MCDStandaloneMineGesture(UIGestureRecognizer *gesture,UIWindow *w,UIViewController *top){
     if(gesture.view!=MCDStandalonePanel)return YES;
     if(!MCDStandaloneContext(w,top))return NO;
-    UITabBar *bar=MCDStandaloneSwiftBar();NSUInteger count=bar.items.count;
-    if(count<2)return NO;
-    CGRect rect=bar.bounds;CGPoint p=[gesture locationInView:bar];
-    if(!CGRectContainsPoint(rect,p)||p.x<CGRectGetMaxX(rect)-CGRectGetWidth(rect)/count)return NO;
-    UIView *hit=[w hitTest:[gesture locationInView:w] withEvent:nil];
-    return MCDInside(hit,MCDStandalonePanel);
+    NSArray<UIControl *> *controls=MCDStandaloneNativeControls(w,MCDStandaloneSwiftBar());
+    UIControl *mine=controls.lastObject;
+    if(!mine||MCDKind(MCDStandaloneTitles.lastObject)!=MCD_MINE)return NO;
+    CGPoint point=[gesture locationInView:w];
+    return CGRectContainsPoint(MCDRect(mine,w),point)&&MCDInside([w hitTest:point withEvent:nil],mine);
 }
 static BOOL MCDStandaloneSelectedIsRoot(UITabBarController *tabs) {
     UIViewController *selected=tabs.selectedViewController;

@@ -23,7 +23,7 @@ static void MCDLoadSkin(void){
         UIImage *i=[item isKindOfClass:NSData.class]&&[item length]<4000000?[UIImage imageWithData:item]:nil;
         if(!i)return;[images addObject:i];
     }
-    if(images[0]==NSNull.null||images[1]==NSNull.null)return;
+    if(images[0]==NSNull.null||images[1]==NSNull.null||images[2]==NSNull.null)return;
     MCDSkinImages=[images copy];MCDSkinFinding=@"默认皮肤已保存在本机";
 }
 // Offline V17 diagnostic: direct, full-width hero view, not a table cell.
@@ -66,28 +66,32 @@ static NSArray *MCDSkinTargets(UIWindow *w,UIViewController *top) {
     MCDSkinFindLabels(top.viewIfLoaded,w,left,right,0,&budget);
     if(!budget||left.count!=1||right.count!=1)return nil;
     UIImageView *a=left[0],*b=right[0];if(a==b||a.superview!=b.superview)return nil;
-    UIView *pair=a.superview,*wrapper=pair.superview,*hero=wrapper.superview;
-    if(!hero||!MCDInside(hero,top.viewIfLoaded))return nil;
-    CGRect h=MCDRect(hero,w),x=MCDRect(a,w),y=MCDRect(b,w);
-    if(!MCDNearRect(x,h,15,132,205,205)||!MCDNearRect(y,h,220,132,205,205)||
-       !MCDNearRect(MCDRect(pair,w),h,15,132,410,205)||
-       !MCDNearRect(MCDRect(wrapper,w),h,15,132,410,205)||
-       fabs(CGRectGetWidth(h)-CGRectGetWidth(w.bounds))>6)return nil;
-    // Unique direct wide, noninteractive decorative image; no business controls.
-    NSMutableArray<UIImageView *> *bg=[NSMutableArray array];
-    for(UIView *v in hero.subviews){
-        CGRect f=MCDRect(v,w);
-        if([v isKindOfClass:UIImageView.class]&&!v.userInteractionEnabled&&
-           fabs(CGRectGetWidth(f)-CGRectGetWidth(h))<5&&fabs(CGRectGetMinX(f)-CGRectGetMinX(h))<3&&
-           fabs(CGRectGetMinY(f)-CGRectGetMinY(h))<3)[bg addObject:(UIImageView *)v];
+    UIView *pair=a.superview;
+    NSMutableArray<UIImageView *> *matches=[NSMutableArray array];
+    // Both observed layouts may contain one redundant 410x205 wrapper.
+    // Accept only a unique direct background and exact common hero geometry.
+    for(UIView *hero=pair.superview;hero&&hero!=w;hero=hero.superview){
+        if(hero!=pair.superview&&hero!=pair.superview.superview)break;
+        if(!MCDInside(hero,top.viewIfLoaded))continue;
+        CGRect h=MCDRect(hero,w),x=MCDRect(a,w),y=MCDRect(b,w);
+        if(!MCDNearRect(x,h,15,132,205,205)||!MCDNearRect(y,h,220,132,205,205)||
+           !MCDNearRect(MCDRect(pair,w),h,15,132,410,205)||
+           (hero!=pair.superview&&!MCDNearRect(MCDRect(pair.superview,w),h,15,132,410,205))||
+           fabs(CGRectGetWidth(h)-CGRectGetWidth(w.bounds))>6)continue;
+        for(UIView *v in hero.subviews){
+            CGRect f=MCDRect(v,w);
+            if([v isKindOfClass:UIImageView.class]&&!v.userInteractionEnabled&&
+               fabs(CGRectGetWidth(f)-CGRectGetWidth(h))<5&&fabs(CGRectGetMinX(f)-CGRectGetMinX(h))<3&&
+               fabs(CGRectGetMinY(f)-CGRectGetMinY(h))<3)[matches addObject:(UIImageView *)v];
+        }
     }
-    if(bg.count!=1)return nil;
-    return @[a,b,bg.firstObject];
+    return matches.count==1?@[a,b,matches.firstObject]:nil;
 }
+
 static BOOL MCDSkinIsDefaultGeometry(NSArray *targets,UIWindow *w) {
     if(targets.count!=3)return NO;
-    UIImageView *a=targets[0],*background=targets[2];UIView *hero=a.superview.superview.superview;
-    return hero&&background.superview==hero&&MCDNearRect(MCDRect(hero,w),MCDRect(hero,w),0,0,440,319)&&
+    UIImageView *a=targets[0],*background=targets[2];UIView *hero=background.superview;
+    return hero&&MCDInside(a,hero)&&MCDNearRect(MCDRect(hero,w),MCDRect(hero,w),0,0,440,319)&&
         MCDNearRect(MCDRect(background,w),MCDRect(hero,w),0,0,440,168);
 }
 static BOOL MCDSkinFrameEqual(CGRect a,CGRect b){
@@ -111,7 +115,7 @@ static BOOL MCDSaveCurrentSkin(NSArray *targets){
     NSMutableArray *encoded=[NSMutableArray array],*images=[NSMutableArray array];
     for(NSUInteger i=0;i<3;i++){
         id target=targets[i];UIImage *image=[target isKindOfClass:UIImageView.class]?((UIImageView *)target).image:nil;
-        if(!image){if(i<2)return NO;[encoded addObject:@"none"];[images addObject:NSNull.null];continue;}
+        if(!image)return NO;
         NSData *bytes=UIImagePNGRepresentation(image);if(!bytes.length||bytes.length>=4000000)return NO;
         [encoded addObject:bytes];[images addObject:image];
     }
