@@ -58,7 +58,7 @@ static void MCDResetAll(void){
     if(section==0)return [NSString stringWithFormat:@"仅隐藏视图，暂保留原高度。关闭设置后生效；上次首页状态：%@。%@。%@",MCDHomeStatus,MCDModuleContextFinding,MCDSkinFinding];
     if(section==1)return [NSString stringWithFormat:@"精简开关选择两项或完整底栏。独立玻璃栏不可用时安全回退原栏。%@。独立底栏：%@",MCDTabFinding,MCDStandaloneFinding];
     if(section==2)return [NSString stringWithFormat:@"展柜需保留我的徽章并隐藏奖品、钱包。开启后自动缓存浏览到的真实徽章；左右滑动，点击为本地预览。顶部优惠行独立收起；列表位置逐项校验。%@；%@；%@",MCDMyLayoutFinding,MCDBadgeFinding,MCDMyPairFinding];
-    if(section==3)return [NSString stringWithFormat:@"迁移自原 Loon 插件；下次请求应用，热门活动可能减少优惠入口。%@",MCDAdFinding()];
+    if(section==3)return [NSString stringWithFormat:@"迁移自原 Loon 插件；新请求应用；首次启用或重新开启建议重启 App，热门活动可能减少优惠入口。%@",MCDAdFinding()];
     return @"所有开关保存在本机。诊断暂时还原显示，不清空配置。保存默认皮肤需自己断网并打开默认首页，并识别真实离线首页背景结构；不屏蔽网络。";
 }
 - (void)changed:(UISwitch *)control{
@@ -70,7 +70,7 @@ static void MCDResetAll(void){
     else if(tag==6){MCDBadgeShowcaseEnabled=on&&MCDBadgeEligible();if(!MCDBadgeShowcaseEnabled)MCDRestoreBadgePreview();else MCDLoadBadgeCache();control.on=MCDBadgeShowcaseEnabled;}
     else if(tag==9){MCDStandaloneEnabled=on;MCDStandaloneFailed=NO;MCDStandalonePreflightFailures=0;MCDStandaloneFinding=on?@"等待主页验证":@"未开启";if(!on)MCDRestoreStandalone();[self.tableView reloadData];}
     else if(tag==8){MCDSkinEnabled=on;if(!on){MCDSkinCapturePending=NO;MCDRestoreSkin();}}
-    else if(tag>=20&&tag<=22){MCDAdSet((MCDAdKind)(1U<<(tag-20)),on);}
+    else if(tag>=20&&tag<=22){MCDAdSet((MCDAdKind)(1U<<(tag-20)),on);if(on)MCDAdInstall();}
     else if(tag>=100&&tag<=117){
         if(!MCDMyEnabled)MCDMyEnabled=[NSMutableIndexSet indexSet];NSUInteger kind=(NSUInteger)(tag-100);
         if(on)[MCDMyEnabled addIndex:kind];

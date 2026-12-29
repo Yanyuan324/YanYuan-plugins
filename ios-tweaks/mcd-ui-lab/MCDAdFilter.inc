@@ -24,7 +24,7 @@ static MCDAdKind MCDAdURL(NSURL *url){
     NSURLComponents *c=[NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
     NSString *scheme=c.scheme.lowercaseString;
     if((![scheme isEqualToString:@"https"]&&![scheme isEqualToString:@"http"])||c.user||c.password||c.fragment||
-       (c.port&&c.port.integerValue!=([scheme isEqualToString:@"https"]?443:80)))return MCD_AD_NONE;
+       c.port)return MCD_AD_NONE;
     return mcd_ad_match(c.host.lowercaseString.UTF8String,c.percentEncodedPath.UTF8String);
 }
 static NSData *MCDAdEmpty(void){return [@"{}" dataUsingEncoding:NSUTF8StringEncoding];}
@@ -80,7 +80,7 @@ static NSData *MCDAdFilterBody(MCDAdKind k,NSURLResponse *response,NSData *data,
 - (void)stopLoading{self.stopped=YES;}
 @end
 static NSURLSessionConfiguration *MCDAdConfig(NSURLSessionConfiguration *c){
-    if(!c||c.identifier.length||[c.protocolClasses containsObject:MCDLab23AdProtocol.class])return c;
+    if(!c||!(atomic_load(&MCDAdFlags)&(MCD_AD_POPUP|MCD_AD_HOT))||c.identifier.length||[c.protocolClasses containsObject:MCDLab23AdProtocol.class])return c;
     NSURLSessionConfiguration *copy=[c copy];
     copy.protocolClasses=[@[MCDLab23AdProtocol.class] arrayByAddingObjectsFromArray:c.protocolClasses?:@[]];
     return copy;
@@ -127,7 +127,27 @@ static void MCDAdHookTaskClass(Class cls,SEL sel){
 @end
 @implementation MCDLab23AdBody
 @end
-static char MCDAdBodyKey;
+static char MCDAdBodyKey,MCDAdSessionBindingKey;
+@interface MCDLab23AdBinding : NSObject
+@property(nonatomic,weak) id delegate;
+@property(nonatomic) IMP dataHook;
+@property(nonatomic) IMP doneHook;
+@end
+@implementation MCDLab23AdBinding
+@end
+static NSMutableDictionary<NSValue *,NSValue *> *MCDAdDelegatePairs;
+static void MCDAdBindDelegate(NSURLSession *session,id delegate,IMP dataHook,IMP doneHook){
+    if(!session||!delegate||!dataHook||!doneHook)return;
+    MCDLab23AdBinding *binding=[MCDLab23AdBinding new];binding.delegate=delegate;binding.dataHook=dataHook;binding.doneHook=doneHook;
+    objc_setAssociatedObject(session,&MCDAdSessionBindingKey,binding,OBJC_ASSOCIATION_RETAIN);
+}
+static BOOL MCDAdBoundDelegate(NSURLSession *session,id target){
+    MCDLab23AdBinding *binding=objc_getAssociatedObject(session,&MCDAdSessionBindingKey);
+    if(!binding||binding.delegate!=target||session.delegate!=target)return NO;
+    Class cls=object_getClass(target);
+    return class_getMethodImplementation(cls,@selector(URLSession:dataTask:didReceiveData:))==binding.dataHook&&
+        class_getMethodImplementation(cls,@selector(URLSession:task:didCompleteWithError:))==binding.doneHook;
+}
 static __thread unsigned MCDAdDelegateDepth;
 typedef void (*MCDAdDataIMP)(id,SEL,NSURLSession *,NSURLSessionDataTask *,NSData *);
 typedef void (*MCDAdDoneIMP)(id,SEL,NSURLSession *,NSURLSessionTask *,NSError *);
@@ -139,7 +159,7 @@ static BOOL MCDAdEligibleTask(NSURLSession *session,NSURLSessionDataTask *task){
 }
 static void MCDAdHookDelegate(NSURLSession *session){
     id delegate=session.delegate;
-    if(!delegate||session.delegateQueue.maxConcurrentOperationCount!=1)return;
+    if(!MCDAdEnabled(MCD_AD_SPLASH)||!delegate||session.delegateQueue.maxConcurrentOperationCount!=1)return;
     Class cls=object_getClass(delegate);
     const char *image=class_getImageName(cls);NSString *appPrefix=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
     if(!image||![[NSString stringWithUTF8String:image] hasPrefix:appPrefix])return;
@@ -148,13 +168,19 @@ static void MCDAdHookDelegate(NSURLSession *session){
         Method dm=class_getInstanceMethod(cls,ds),cm=class_getInstanceMethod(cls,cs);
         if(!dm||!cm||method_getNumberOfArguments(dm)!=5||method_getNumberOfArguments(cm)!=5)return;
         IMP dr=method_getImplementation(dm),cr=method_getImplementation(cm);
-        // Never layer a second observer on an inherited partial pair.
-        if(!dr||!cr||MCDAdAlready(dr)||MCDAdAlready(cr))return;
+        if(!dr||!cr)return;
+        // An inherited pair is usable only if both exact IMPs belong to the
+        // same previously installed pair. Partial inheritance is fail-open.
+        NSValue *known=MCDAdDelegatePairs[[NSValue valueWithPointer:(const void *)dr]];
+        if(known&&known.pointerValue==(const void *)cr){
+            MCDAdBindDelegate(session,delegate,dr,cr);return;
+        }
+        if(MCDAdAlready(dr)||MCDAdAlready(cr))return;
         MCDAdDataIMP dataOriginal=(MCDAdDataIMP)dr;MCDAdDoneIMP doneOriginal=(MCDAdDoneIMP)cr;
         IMP dataHook=imp_implementationWithBlock(^(id target,NSURLSession *s,NSURLSessionDataTask *task,NSData *data){
             if(MCDAdDelegateDepth){dataOriginal(target,ds,s,task,data);return;}
             MCDLab23AdBody *state=objc_getAssociatedObject(task,&MCDAdBodyKey);
-            if(!state&&MCDAdEligibleTask(s,task)){
+            if(!state&&MCDAdBoundDelegate(s,target)&&MCDAdEligibleTask(s,task)){
                 state=[MCDLab23AdBody new];state.data=[NSMutableData data];
                 objc_setAssociatedObject(task,&MCDAdBodyKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
@@ -183,20 +209,24 @@ static void MCDAdHookDelegate(NSURLSession *session){
                 doneOriginal(target,cs,s,task,error);
             }@finally{MCDAdDelegateDepth--;}
         });
-        MCDAdReplace(cls,ds,dataHook);MCDAdReplace(cls,cs,doneHook);
+        if(MCDAdReplace(cls,ds,dataHook)&&MCDAdReplace(cls,cs,doneHook)){
+            MCDAdDelegatePairs[[NSValue valueWithPointer:(const void *)dataHook]]=[NSValue valueWithPointer:(const void *)doneHook];
+            MCDAdBindDelegate(session,delegate,dataHook,doneHook);
+        }
     }
 }
 static void MCDAdHookSession(NSURLSession *session){
-    if(!session)return;
+    if(!session||!atomic_load(&MCDAdFlags))return;
     Class cls=object_getClass(session);
     MCDAdHookTaskClass(cls,@selector(dataTaskWithRequest:completionHandler:));
     MCDAdHookTaskClass(cls,@selector(dataTaskWithURL:completionHandler:));
     MCDAdHookDelegate(session);
 }
 static void MCDAdInstall(void){
+    if(!atomic_load(&MCDAdFlags))return;
     static dispatch_once_t once;
     dispatch_once(&once,^{
-        MCDAdHookLock=[NSObject new];MCDAdHookIMPs=[NSMutableSet set];
+        MCDAdHookLock=[NSObject new];MCDAdHookIMPs=[NSMutableSet set];MCDAdDelegatePairs=[NSMutableDictionary dictionary];
         [NSURLProtocol registerClass:MCDLab23AdProtocol.class];
         Class cls=object_getClass(NSURLSession.class);
         SEL ss=@selector(sharedSession),sc=@selector(sessionWithConfiguration:),sd=@selector(sessionWithConfiguration:delegate:delegateQueue:);
