@@ -172,5 +172,9 @@ int main(void) {
     assert(mcd_balance_fallback(MCD_BALANCE_FULL)==MCD_BALANCE_COMPACT);
     assert(mcd_balance_fallback(MCD_BALANCE_COMPACT)==MCD_BALANCE_EDGE);
     assert(mcd_balance_fallback(MCD_BALANCE_EDGE)==MCD_BALANCE_EDGE);
-    puts("V16 compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    for(size_t n=0;n<=7;n++){
+        assert(mcd_standalone_target(n,false)==((n==4||n==5)?0:n));
+        assert(mcd_standalone_target(n,true)==((n==4||n==5)?n-1:n));
+    }
+    puts("V17 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

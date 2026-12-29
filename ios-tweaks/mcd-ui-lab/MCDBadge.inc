@@ -5,6 +5,7 @@ static NSMutableArray<NSDictionary *> *MCDBadgeCache;
 enum { MCDBadgeLimit=40, MCDBadgeMaxCacheBytes=8000000 };
 static NSHashTable<UIImage *> *MCDBadgeSeen;
 static UIView *MCDBadgePreview;
+static __weak UIScrollView *MCDBadgeScroll;
 static __weak UIView *MCDBadgeAnchor;
 static NSArray<NSDictionary *> *MCDBadgeDisplayed;
 static NSString *MCDBadgeFinding=@"开启后浏览我的徽章以填充展柜";
@@ -69,6 +70,78 @@ static void MCDBadgePageTags(UIView *v,UIWindow *w,NSMutableSet<NSString *> *tag
     if([v isKindOfClass:UILabel.class]){NSString *t=MCDTitle(v);if([@[@"我的徽章",@"麦麦徽章",@"全部徽章",@"麦麦24节气",@"粉丝成就",@"会员纪念"] containsObject:t])[tags addObject:t];}
     for(UIView *child in v.subviews)MCDBadgePageTags(child,w,tags,depth+1,budget);
 }
+// User-armed, badge-only diagnostics. Record code identifiers and public
+// control target-action metadata; no property values, account text, tokens,
+// raw payloads, or guessed navigation calls.
+static BOOL MCDBadgeProbeName(NSString *name) {
+    if(!name.length||name.length>120)return NO;
+    NSString *lower=name.lowercaseString;
+    for(NSString *term in @[@"badge",@"medal",@"achievement",@"honor",@"emblem",@"detail",@"model",@"route",@"initwith",@"setdata",@"item"])
+        if([lower containsString:term])return YES;
+    return NO;
+}
+static NSDictionary *MCDBadgeProbeClass(Class cls) {
+    NSMutableArray *methods=[NSMutableArray array],*properties=[NSMutableArray array];
+    unsigned count=0;Method *list=class_copyMethodList(cls,&count);
+    for(unsigned i=0;i<count&&methods.count<32;i++){
+        NSString *name=NSStringFromSelector(method_getName(list[i]));
+        if(MCDBadgeProbeName(name))[methods addObject:name];
+    }
+    free(list);count=0;objc_property_t *props=class_copyPropertyList(cls,&count);
+    for(unsigned i=0;i<count&&properties.count<32;i++){
+        const char *raw=property_getName(props[i]);NSString *name=raw?[NSString stringWithUTF8String:raw]:@"";
+        if(MCDBadgeProbeName(name))[properties addObject:name];
+    }
+    free(props);
+    return @{@"class":NSStringFromClass(cls)?:@"",@"methods":methods,@"propertyNames":properties};
+}
+static void MCDBadgeProbeButtons(UIView *v,UIWindow *w,NSMutableArray *out,NSUInteger *budget,NSUInteger depth){
+    if(!v||!*budget||depth>24||out.count>=6||!MCDLive(v,w))return;--*budget;
+    if([v isKindOfClass:UITableViewCell.class]){
+        CGRect row=MCDRect(v,w);UITableViewCell *cell=(UITableViewCell *)v;
+        if(!MCDNearRect(row,row,0,0,440,197))return;
+        for(UIView *card in cell.contentView.subviews){
+            CGRect f=MCDRect(card,w);BOOL fits=NO;
+            for(int i=0;i<3;i++)if(MCDNearRect(f,row,(double[]){21,158,296}[i],12,123,162))fits=YES;
+            if(!fits||!MCDLive(card,w)||!CGRectIntersectsRect(f,w.bounds)||out.count>=6)continue;
+            for(UIView *child in card.subviews)if([child isKindOfClass:UIButton.class]){
+                CGRect g=MCDRect(child,w);
+                if(!mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,0,123,162))continue;
+                UIButton *button=(UIButton *)child;NSMutableArray *actions=[NSMutableArray array];
+                for(id target in button.allTargets){
+                    if(target==NSNull.null||actions.count>=12)continue;
+                    NSArray *tap=[button actionsForTarget:target forControlEvent:UIControlEventTouchUpInside]?:@[];
+                    NSArray *primary=[button actionsForTarget:target forControlEvent:UIControlEventPrimaryActionTriggered]?:@[];
+                    NSMutableArray *names=[NSMutableArray array];
+                    for(NSString *name in [tap arrayByAddingObjectsFromArray:primary])
+                        if([name isKindOfClass:NSString.class]&&name.length<120&&names.count<8)[names addObject:name];
+                    [actions addObject:@{@"targetClass":NSStringFromClass([target class])?:@"",@"selectors":names}];
+                }
+                [out addObject:@{@"cardClass":NSStringFromClass(card.class),@"buttonClass":NSStringFromClass(button.class),
+                    @"controlEvents":@((NSUInteger)button.allControlEvents),@"targets":actions,@"gestureCount":@(button.gestureRecognizers.count)}];
+            }
+        }
+        return;
+    }
+    for(UIView *child in v.subviews)MCDBadgeProbeButtons(child,w,out,budget,depth+1);
+}
+static NSDictionary *MCDBadgeRouteProbe(UIWindow *w,UIViewController *top) {
+    if(!MCDBadgeRouteProbeEnabled||!w||!top||MCDSensitiveController(top))return nil;
+    NSMutableSet *tags=[NSMutableSet set];NSUInteger budget=4000;
+    MCDBadgePageTags(top.viewIfLoaded,w,tags,0,&budget);
+    BOOL list=budget&&([tags containsObject:@"我的徽章"]||[tags containsObject:@"麦麦徽章"])&&
+        [tags containsObject:@"全部徽章"]&&[tags containsObject:@"麦麦24节气"]&&[tags containsObject:@"粉丝成就"]&&[tags containsObject:@"会员纪念"];
+    if(!list&&!MCDBadgeProbeSawList)return nil;
+    if(!list&&MCDLive(MCDTabs(top).tabBar,w)){MCDBadgeProbeSawList=NO;return nil;}
+    NSMutableArray *buttons=[NSMutableArray array];
+    if(list){budget=4000;MCDBadgeProbeButtons(top.viewIfLoaded,w,buttons,&budget,0);}
+    NSMutableDictionary *data=[@{@"page":list?@"badgeList":@"nextUserCapturedDetailCandidate",
+        @"controller":MCDBadgeProbeClass(top.class),@"cardButtonActions":buttons} mutableCopy];
+    if(top.navigationController)data[@"navigationClass"]=NSStringFromClass(top.navigationController.class);
+    if(top.presentingViewController)data[@"presenterClass"]=NSStringFromClass(top.presentingViewController.class);
+    MCDBadgeProbeSawList=list;
+    return data;
+}
 static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,BOOL *changed) {
     if(!v||depth>28||!*budget||!MCDLive(v,w)||MCDSkipText(v)||MCDBadgeCache.count>=MCDBadgeLimit)return;--*budget;
     if([v isKindOfClass:UITableViewCell.class]){
@@ -120,7 +193,7 @@ static void MCDBadgeHarvest(UIWindow *w,UIViewController *top) {
     MCDBadgeUpdateStatus();
 }
 static void MCDRestoreBadgePreview(void) {
-    [MCDBadgePreview removeFromSuperview];MCDBadgePreview=nil;MCDBadgeAnchor=nil;MCDBadgeDisplayed=nil;
+    [MCDBadgePreview removeFromSuperview];MCDBadgePreview=nil;MCDBadgeAnchor=nil;MCDBadgeDisplayed=nil;MCDBadgeScroll=nil;
 }
 static NSData *MCDBadgeComparison(UIImage *image) {
     if(!image.CGImage)return nil;
@@ -183,6 +256,21 @@ static BOOL MCDBadgeSimilar(UIImage *a,UIImage *b){
 }
 @end
 static MCDBadgeTapTarget *MCDBadgeTap;
+@interface MCDBadgeHorizontalScroll : UIScrollView
+@end
+@implementation MCDBadgeHorizontalScroll
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if(gestureRecognizer==self.panGestureRecognizer){
+        CGPoint v=[self.panGestureRecognizer velocityInView:self];
+        if(fabs(v.x)<=fabs(v.y))return NO;
+    }
+    return [super gestureRecognizerShouldBegin:gestureRecognizer];
+}
+@end
+static BOOL MCDBadgeInteractionActive(UIWindow *w) {
+    return MCDBadgeScroll&&MCDLive(MCDBadgeScroll,w)&&
+        (MCDBadgeScroll.tracking||MCDBadgeScroll.dragging||MCDBadgeScroll.decelerating);
+}
 static void MCDRenderBadgePreview(NSDictionary<NSNumber *,UIView *> *targets) {
     UIView *badge=targets[@0],*prize=targets[@1],*wallet=targets[@2];
     if(!MCDBadgeShowcaseEnabled||!badge||badge.hidden||!prize.hidden||!wallet.hidden||badge.superview!=prize.superview||badge.superview!=wallet.superview){
@@ -201,7 +289,7 @@ static void MCDRenderBadgePreview(NSDictionary<NSNumber *,UIView *> *targets) {
     UILabel *title=[[UILabel alloc] initWithFrame:CGRectMake(10,4,CGRectGetWidth(area)-20,18)];
     title.text=@"已点亮徽章 · 左右滑动";title.font=[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];title.textAlignment=NSTextAlignmentCenter;
     [panel addSubview:title];
-    UIScrollView *scroll=[[UIScrollView alloc] initWithFrame:CGRectMake(0,23,CGRectGetWidth(area),CGRectGetHeight(area)-23)];
+    UIScrollView *scroll=[[MCDBadgeHorizontalScroll alloc] initWithFrame:CGRectMake(0,23,CGRectGetWidth(area),CGRectGetHeight(area)-23)];
     scroll.directionalLockEnabled=YES;scroll.alwaysBounceVertical=NO;scroll.showsVerticalScrollIndicator=NO;
     scroll.showsHorizontalScrollIndicator=YES;scroll.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
     CGFloat cw=CGRectGetWidth(area)/3,ch=CGRectGetHeight(scroll.bounds)/2;
@@ -218,5 +306,5 @@ static void MCDRenderBadgePreview(NSDictionary<NSNumber *,UIView *> *targets) {
         label.text=name;label.textAlignment=NSTextAlignmentCenter;label.font=[UIFont systemFontOfSize:10];label.adjustsFontSizeToFitWidth=YES;label.minimumScaleFactor=.75;label.lineBreakMode=NSLineBreakByTruncatingTail;
         label.userInteractionEnabled=NO;[tile addSubview:label];[scroll addSubview:tile];
     }
-    [panel addSubview:scroll];[badge.superview addSubview:panel];MCDBadgePreview=panel;
+    [panel addSubview:scroll];[badge.superview addSubview:panel];MCDBadgePreview=panel;MCDBadgeScroll=scroll;
 }

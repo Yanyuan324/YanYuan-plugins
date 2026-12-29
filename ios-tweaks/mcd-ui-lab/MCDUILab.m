@@ -347,6 +347,8 @@ static void MCDCollectNodes(UIView *v, UIWindow *w, CGRect visible, NSInteger pa
         MCDCollectNodes(child,w,childBounds,(NSInteger)i,nodes,objects,indices,custom,budget,truncated,depth+1);
     }
 }
+static BOOL MCDBadgeRouteProbeEnabled=NO,MCDBadgeProbeSawList=NO;
+static NSDictionary *MCDBadgeRouteProbe(UIWindow *w,UIViewController *top);
 static NSDictionary *MCDCollectPage(UIWindow *w, UIViewController *top) {
     NSMutableArray<NSMutableDictionary *> *nodes=[NSMutableArray array];
     NSMutableArray<UIView *> *objects=[NSMutableArray array];
@@ -420,10 +422,12 @@ static NSDictionary *MCDCollectPage(UIWindow *w, UIViewController *top) {
             @"frame":MCDFrame(MCDRect(visibleBar,w)),@"children":children,
             @"selectedIndex":@(visibleBar.selectedItem?[visibleBar.items indexOfObjectIdenticalTo:visibleBar.selectedItem]:NSNotFound)}];
     }
-    return @{@"window":MCDFrame(w.bounds),@"controllers":controllers,@"nodes":nodes,@"liquidGlass":glass,@"barInventory":barInventory,
+    NSMutableDictionary *report=[@{@"window":MCDFrame(w.bounds),@"controllers":controllers,@"nodes":nodes,@"liquidGlass":glass,@"barInventory":barInventory,
         @"truncated":@(truncated),@"homeWholeWindow":@(mask==3),@"homeCurrentPage":@(topHome),
         @"tabNodeIDs":tabIDs,@"nativeTabMapping":@(mapping),@"mappingStatus":mappingStatus,@"voiceOver":@(UIAccessibilityIsVoiceOverRunning()),
-        @"switchControl":@(UIAccessibilityIsSwitchControlRunning())};
+        @"switchControl":@(UIAccessibilityIsSwitchControlRunning())} mutableCopy];
+    if(MCDBadgeRouteProbeEnabled){NSDictionary *probe=MCDBadgeRouteProbe(w,top);if(probe)report[@"badgeRouteProbe"]=probe;}
+    return report;
 }
 // V11: read-only, user-driven. A non-key compact window isolates controls from
 // app gestures. No page collection or export is triggered by a timer.
@@ -476,7 +480,7 @@ static NSData *MCDReportData(void) {
 }
 static void MCDStopPanel(void) {
     ++MCDExportGeneration;
-    MCDArmed=NO;
+    MCDArmed=NO;MCDBadgeRouteProbeEnabled=NO;MCDBadgeProbeSawList=NO;
     [MCDPanelTimer invalidate]; MCDPanelTimer=nil;
     MCDPanel.hidden=YES; MCDPanel.rootViewController=nil; MCDPanel=nil;
     MCDStatus=nil; MCDCaptureButton=nil; MCDFinishButton=nil;
@@ -634,7 +638,7 @@ static void MCDRefreshPanel(void) {
     MCDPanel.hidden=NO; // Do not call makeKeyWindow or makeKeyAndVisible.
 }
 static void MCDArm(void) {
-    MCDArmed=YES; MCDFinished=NO; MCDPages=[NSMutableArray array];
+    MCDArmed=YES; MCDFinished=NO; MCDBadgeRouteProbeEnabled=NO;MCDBadgeProbeSawList=NO;MCDPages=[NSMutableArray array];
     MCDSetStatus(@"仅公开页面 · 已采集 0/5 页");
     [MCDPanelTimer invalidate];
     MCDPanelTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshPanel(); }];
@@ -1292,6 +1296,11 @@ static void MCDDetachMine(void) {
     MCDMinePress=nil; MCDMineControl=nil;
 }
 static void MCDRefreshBinding(void);
+static BOOL MCDStandaloneEnabled=NO,MCDStandaloneFailed=NO;
+static NSString *MCDStandaloneFinding=@"未开启";
+static void MCDRestoreStandalone(void);
+static BOOL MCDStandaloneContext(UIWindow *w,UIViewController *top);
+static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top);
 #include "MCDSettings14.inc"
 // Only accept the original tab controller on its Home or Mine root page.
 // The middle items may be hidden or their geometry temporarily changing.
@@ -1299,6 +1308,7 @@ static UITabBarController *MCDEntryContext(UIWindow *w, UIViewController *top) {
     if(!w || !top || MCDArmed || MCDKeyboard || MCDSensitiveController(top) ||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
        UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning())return nil;
+    if(MCDStandaloneContext(w,top))return MCDTabs(top);
     UITabBarController *tabs=MCDTabs(top); UITabBar *bar=tabs.tabBar;
     NSUInteger n=tabs.viewControllers.count;
     if(!mcd_entry_context_allowed(n,tabs.selectedIndex) || bar.items.count!=n ||
@@ -1317,10 +1327,12 @@ static UITabBarController *MCDEntryContext(UIWindow *w, UIViewController *top) {
        CGRectGetHeight(r)<47 || CGRectGetHeight(r)>110)return nil;
     return tabs;
 }
+#include "MCDStandalone.inc"
 // Match the unique visible "我的" icon to its actual native hit control.
 // No dependency on the middle slots, equal spacing, glass background, or
 // MCDPreviewValid. Keep this valid before and after changes to native frames.
 static UIControl *MCDIndependentMine(UIWindow *w, UIViewController *top) {
+    UIControl *standalone=MCDStandaloneMineControl(w,top);if(standalone)return standalone;
     UITabBar *bar=MCDEntryContext(w,top).tabBar;
     if(!bar)return nil;
     UIView *mine=nil,*home=nil;
@@ -1404,6 +1416,7 @@ static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
 @end
 static MCDLab12Entry *MCDEntryTarget;
 static void MCDRefreshRecovery(UIWindow *w,UIViewController *top,UIControl *mine){
+    if(MCDStandaloneContext(w,top)){MCDRemoveRecovery();return;}
     UITabBarController *tabs=MCDEntryContext(w,top);
     // An explicit emergency route is present on Mine while the tab
     // experiment is enabled, or any eligible root page without a binding.
@@ -1429,23 +1442,35 @@ static void MCDRefreshRecovery(UIWindow *w,UIViewController *top,UIControl *mine
 static void MCDRefreshBinding(void) {
     // App switcher snapshot retains the current UI; never mutate it inactive.
     if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending)return;
+    if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending || MCDStandaloneApplying)return;
     // Do not detach a live recognizer or move its view during a recognized long press.
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
+    // Respect an ongoing badge carousel gesture, including UIKit's
+    // transient layout while scrolling. Never rebuild its parent mid-swipe.
+    if(MCDBadgeInteractionActive(w)&&(!top||(!MCDSensitiveController(top)&&MCDIsMine(top))))return;
+    MCDStandaloneFlushPending(w,top);
+    if(!MCDStandaloneEnabled)MCDRestoreStandalone();
     if(top)MCDBadgeHarvest(w,top);
     if(top && MCDIsMine(top))
         for(UITableView *pending in MCDPendingHeightTables.allObjects)if(MCDInside(pending,top.viewIfLoaded))MCDFlushHeightRestore(pending);
     if(MCDArmed||!top||MCDSensitiveController(top)||UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()){
-        MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs(); MCDRestoreGlass(); MCDRestoreSkin();
+        MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs(); MCDRestoreGlass(); MCDRestoreSkin(); MCDRestoreStandalone();
         MCDDetachMine();MCDRemoveRecovery();return;
     }
+    if(MCDStandalonePanel&&MCDTabs(top)==MCDStandaloneOwner&&MCDStandaloneRootSelected(MCDStandaloneOwner,top)&&!MCDStandaloneContext(w,top)){
+        MCDStandaloneFailed=YES;MCDStandaloneFinding=@"独立底栏失去命中或映射，已回退";
+        MCDRestoreStandalone();
+    }
+    if(MCDSkinCapturePending)MCDCaptureSkinPending(w,top);
     BOOL safeRoot=MCDEntryContext(w,top)!=nil;
     if(!safeRoot){
         MCDModuleContextFinding=@"等待安全的首页/我的根页面";
-        MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();
+        MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();MCDRestoreStandalone();
         MCDDetachMine();MCDRemoveRecovery();return;
     }
+    BOOL standalone=MCDStandaloneEnabled&&MCDApplyStandalone(w,top);
+    if(!standalone){
     if(MCDPreviewRow&&(!MCDTwoTabEnabled||!MCDPreviewValid(w,top))){
         BOOL balanced=MCDTabPreviewBalanced,compact=MCDTabPreviewCompact;
         BOOL sameRoot=MCDEntryContext(w,top)!=nil&&MCDTabs(top).tabBar==MCDPreviewBar;
@@ -1466,9 +1491,10 @@ static void MCDRefreshBinding(void) {
         MCDRestoreTabs();
         if(MCDTwoTabEnabled)MCDTabFinding=@"原生完整底栏未匹配，保留设置等待重试";
     }
+    }
     {
         MCDModuleContextFinding=@"首页/我的根页面已识别；功能独立匹配";
-        MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDApplyMy(w,top);MCDApplyGlass(w,top);MCDApplySkin(w,top);
+        MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDApplyMy(w,top);if(!standalone)MCDApplyGlass(w,top);MCDApplySkin(w,top);
         if(MCDTabs(top).selectedIndex==0){
             MCDHomeStatus=[NSString stringWithFormat:@"快捷入口：%@；营销区：%@；黄色点餐条：%@",
                 MCDShortcutsApplied?@"已隐藏":(MCDShortcutsEnabled?@"等待匹配":@"关闭"),
@@ -1493,7 +1519,7 @@ static void MCDRefreshBinding(void) {
 static void MCDStartBinding(void) {
     MCDLoadPreferences();
     if (!MCDBindingTimer) {
-        MCDBindingTimer=[NSTimer timerWithTimeInterval:0.6 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshBinding(); }];
+        MCDBindingTimer=[NSTimer timerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshBinding(); }];
         [[NSRunLoop mainRunLoop] addTimer:MCDBindingTimer forMode:NSRunLoopCommonModes];
     }
     MCDRefreshBinding();

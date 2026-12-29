@@ -43,7 +43,7 @@ static BOOL MCDInstallScopedObservation(UITableView *table) {
         Class cls=objc_allocateClassPair(UITableView.class,"MCDLab14ScopedMyTable",0);
         if(!cls)return NO;
         BOOL ok=YES;
-        for(NSString *name in @[@"reloadData",@"beginUpdates",@"endUpdates"])ok &= MCDAddScopedMethod(cls,NSSelectorFromString(name),(IMP)MCDScopedNoArg);
+        for(NSString *name in @[@"reloadData"])ok &= MCDAddScopedMethod(cls,NSSelectorFromString(name),(IMP)MCDScopedNoArg);
         for(NSString *name in @[@"setDataSource:",@"reconfigureRowsAtIndexPaths:"])ok &= MCDAddScopedMethod(cls,NSSelectorFromString(name),(IMP)MCDScopedObject);
         for(NSString *name in @[@"reloadRowsAtIndexPaths:withRowAnimation:",@"insertRowsAtIndexPaths:withRowAnimation:",@"deleteRowsAtIndexPaths:withRowAnimation:",
              @"reloadSections:withRowAnimation:",@"insertSections:withRowAnimation:",@"deleteSections:withRowAnimation:"])
@@ -66,7 +66,7 @@ static void MCDStopMyCollapse(void) {
         object_setClass(table,proxy.originalTableClass);
     MCDMyDelegate=nil;MCDQueueHeightRestore(table);
 }
-static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyFullMapping(UIWindow *w,UITableView *table) {
+__attribute__((unused)) static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyFullMapping(UIWindow *w,UITableView *table) {
     NSMutableDictionary<NSNumber *,NSIndexPath *> *byKind=[NSMutableDictionary dictionary];
     for(UITableViewCell *cell in table.visibleCells){
         NSUInteger k=MCDMyListKind(w,cell);NSIndexPath *p=[table indexPathForCell:cell];
@@ -87,9 +87,75 @@ static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyFullMapping(UIWindow *w,UITa
     }
     return result;
 }
-// Coupon row can be positively identified independently of the 12-item list.
+// Cache only a previously verified full fixed-list mapping; never save
+// account data. Check the table signature, data-source class and at least
+// two currently visible confirmed anchors before reusing it.
+static NSString *const MCDMyListCacheKey=@"com.yanyuan.mcd-ui.my-list-mapping.v1";
+static NSInteger MCDMyFlatPath(NSIndexPath *path,NSArray<NSNumber *> *counts){
+    if(!path||path.section<0||path.section>=(NSInteger)counts.count||
+       path.row<0||path.row>=counts[(NSUInteger)path.section].integerValue)return -1;
+    NSInteger flat=path.row;
+    for(NSInteger section=0;section<path.section;section++)flat+=counts[(NSUInteger)section].integerValue;
+    return flat;
+}
+static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyObservedList(UIWindow *w,UITableView *table,NSArray<NSNumber *> *signature){
+    NSMutableDictionary<NSIndexPath *,NSNumber *> *observed=[NSMutableDictionary dictionary];
+    NSMutableSet *kinds=[NSMutableSet set];NSInteger base=NSIntegerMin;
+    for(UITableViewCell *cell in table.visibleCells){
+        NSUInteger kind=MCDMyListKind(w,cell);if(kind<5||kind>=17)continue;
+        NSIndexPath *path=[table indexPathForCell:cell];NSInteger flat=MCDMyFlatPath(path,signature);
+        if(flat<0||[kinds containsObject:@(kind)]||observed[path])return nil;
+        NSInteger candidate=flat-(NSInteger)(kind-5);
+        if(base==NSIntegerMin)base=candidate;else if(base!=candidate)return nil;
+        [kinds addObject:@(kind)];observed[path]=@(kind);
+    }
+    return observed.count?observed:nil;
+}
+static BOOL MCDMyVerifyComplete(NSDictionary<NSIndexPath *,NSNumber *> *mapping,NSArray<NSNumber *> *sig){
+    NSMutableSet *kinds=[NSMutableSet set];NSInteger base=NSIntegerMin;
+    for(NSIndexPath *path in mapping){
+        NSUInteger kind=mapping[path].unsignedIntegerValue;if(kind<5||kind>=17)continue;
+        NSInteger flat=MCDMyFlatPath(path,sig);if(flat<0||[kinds containsObject:@(kind)])return NO;
+        NSInteger candidate=flat-(NSInteger)(kind-5);
+        if(base==NSIntegerMin)base=candidate;else if(base!=candidate)return NO;
+        [kinds addObject:@(kind)];
+    }
+    return kinds.count==12;
+}
+static void MCDMySaveListMapping(UITableView *table,NSDictionary<NSIndexPath *,NSNumber *> *map,NSArray<NSNumber *> *sig){
+    if(!table.dataSource||!sig||!MCDMyVerifyComplete(map,sig))return;
+    NSMutableArray *rows=[NSMutableArray array];
+    for(NSUInteger kind=5;kind<17;kind++)for(NSIndexPath *path in map)if(map[path].unsignedIntegerValue==kind)
+        [rows addObject:@{@"kind":@(kind),@"section":@(path.section),@"row":@(path.row)}];
+    NSDictionary *entry=@{@"source":NSStringFromClass([table.dataSource class]),@"signature":sig,@"rows":rows};
+    if(![entry isEqual:[NSUserDefaults.standardUserDefaults objectForKey:MCDMyListCacheKey]])
+        [NSUserDefaults.standardUserDefaults setObject:entry forKey:MCDMyListCacheKey];
+}
+static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyRestoreListMapping(UITableView *table,NSArray<NSNumber *> *sig,NSDictionary<NSIndexPath *,NSNumber *> *observed){
+    if(observed.count<2||!table.dataSource)return nil;
+    id raw=[NSUserDefaults.standardUserDefaults objectForKey:MCDMyListCacheKey];
+    if(![raw isKindOfClass:NSDictionary.class]||![raw[@"source"] isEqual:NSStringFromClass([table.dataSource class])]||
+       ![raw[@"signature"] isEqual:sig]||![raw[@"rows"] isKindOfClass:NSArray.class]||[raw[@"rows"] count]!=12)return nil;
+    NSMutableDictionary *map=[NSMutableDictionary dictionary];
+    for(id row in raw[@"rows"]){
+        if(![row isKindOfClass:NSDictionary.class]||![row[@"kind"] isKindOfClass:NSNumber.class]||
+           ![row[@"section"] isKindOfClass:NSNumber.class]||![row[@"row"] isKindOfClass:NSNumber.class])return nil;
+        NSInteger section=[row[@"section"] integerValue],index=[row[@"row"] integerValue],kind=[row[@"kind"] integerValue];
+        if(section<0||index<0||kind<5||kind>=17)return nil;
+        NSIndexPath *path=[NSIndexPath indexPathForRow:index inSection:section];if(map[path])return nil;
+        map[path]=@(kind);
+    }
+    if(!MCDMyVerifyComplete(map,sig))return nil;
+    for(NSIndexPath *path in observed)if(![map[path] isEqual:observed[path]])return nil;
+    return map;
+}
+// Coupon row remains independently identified by its exact original shape.
 static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyVisibleMapping(UIWindow *w,UITableView *table) {
-    NSMutableDictionary *map=[MCDMyFullMapping(w,table) mutableCopy]?:[NSMutableDictionary dictionary];
+    NSArray *sig=MCDTableSignature(table);if(!sig)return nil;
+    NSDictionary *observed=MCDMyObservedList(w,table,sig);
+    if(observed.count==12)MCDMySaveListMapping(table,observed,sig);
+    NSDictionary *cached=MCDMyRestoreListMapping(table,sig,observed);
+    NSMutableDictionary *map=[(cached?:observed) mutableCopy]?:[NSMutableDictionary dictionary];
     NSIndexPath *coupon=nil;BOOL ambiguous=NO;
     for(UITableViewCell *cell in table.visibleCells)if(MCDMyCouponShape(w,cell)){
         NSIndexPath *path=[table indexPathForCell:cell];if(!path)continue;
@@ -106,7 +172,7 @@ static BOOL MCDMyExtendMapping(MCDLab14MyDelegate *proxy,NSDictionary<NSIndexPat
         for(NSIndexPath *old in merged)if([merged[old] isEqual:kind]&&![old isEqual:path])return NO;
         merged[path]=kind;
     }
-    proxy.mapping=merged;return YES;
+    proxy.mapping=merged;MCDMySaveListMapping(proxy.table,merged,proxy.signature);return YES;
 }
 static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *table) {
     // Delegate callbacks never enter here. Only inspect row signatures or
@@ -123,7 +189,7 @@ static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *t
         for(NSNumber *kind in mapping.allValues)if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue]){requested=YES;break;}
         if(!requested){MCDMyLayoutFinding=@"等待所选项目的原生行匹配";return;}
         if(!mapping||!original||!table.dataSource||object_getClass(table)!=UITableView.class){
-            MCDMyLayoutFinding=@"等待识别顶部优惠行或完整12项原生列表";return;
+            MCDMyLayoutFinding=@"等待识别所选列表行或校验已保存位置";return;
         }
         MCDLab14MyDelegate *proxy=[MCDLab14MyDelegate new];
         proxy.original=original;proxy.source=table.dataSource;proxy.table=table;proxy.tabs=MCDTabs(top);

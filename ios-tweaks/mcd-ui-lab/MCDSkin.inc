@@ -24,31 +24,66 @@ static void MCDLoadSkin(void){
     if(images[0]==NSNull.null||images[1]==NSNull.null)return;
     MCDSkinImages=[images copy];MCDSkinFinding=@"默认皮肤已保存在本机";
 }
+// The user-selected default hero has specific original subtitles. Do not
+// assume that a four-tab layout proves offline mode (or vice versa).
+static void MCDSkinDefaultTags(UIView *v,UIWindow *w,unsigned *mask,NSUInteger *budget,NSUInteger depth){
+    if(!v||!*budget||depth>24||!MCDLive(v,w)||MCDSkipText(v)||*mask==3)return;
+    --*budget;CGRect frame=MCDRect(v,w);
+    if(!CGRectIntersectsRect(frame,w.bounds)||CGRectGetMinY(frame)>CGRectGetHeight(w.bounds)*0.55)return;
+    NSString *title=MCDTitle(v);
+    if(title.length){
+        NSString *t=[[title componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
+        if([t isEqualToString:@"30分钟送达"])*mask|=1;
+        if([t isEqualToString:@"无接触收取餐"])*mask|=2;
+    }
+    for(UIView *child in v.subviews)MCDSkinDefaultTags(child,w,mask,budget,depth+1);
+}
+static BOOL MCDSkinDefaultHome(UIWindow *w,UIViewController *top){
+    if(!w||!top||MCDSensitiveController(top)||!MCDHomeState(w,top,NO))return NO;
+    UITabBarController *tabs=MCDTabs(top);if(tabs&&tabs.selectedIndex!=0)return NO;
+    unsigned mask=0;NSUInteger budget=5000;
+    MCDSkinDefaultTags(top.viewIfLoaded,w,&mask,&budget,0);
+    return mask==3;
+}
 static void MCDSkinFindLabels(UIView *v,UIWindow *w,NSMutableArray<UIImageView *> *left,NSMutableArray<UIImageView *> *right,NSUInteger depth,NSUInteger *budget){
     if(!v||depth>24||!*budget||!MCDLive(v,w)||MCDSkipText(v))return;--*budget;
     if([v isKindOfClass:UILabel.class]){
         NSString *title=MCDTitle(v);
         if([title isEqualToString:@"麦乐送"]||[title isEqualToString:@"到店取餐"]){
+            CGFloat expected=CGRectGetWidth(w.bounds)*205.0/440.0;
             for(UIView *p=v.superview;p&&p!=w;p=p.superview){
-                if(![p isKindOfClass:UIImageView.class])continue;
                 CGRect f=MCDRect(p,w);
-                if(fabs(f.size.width-205)<10&&fabs(f.size.height-205)<10&&MCDHasTap(p)){
-                    NSMutableArray *out=[title isEqualToString:@"麦乐送"]?left:right;
-                    if(![out containsObject:p])[out addObject:(UIImageView *)p];break;
+                if(fabs(f.size.width-expected)>10||fabs(f.size.height-expected)>12)continue;
+                NSMutableArray *matched=[NSMutableArray array];
+                if([p isKindOfClass:UIImageView.class]&&MCDHasTap(p))[matched addObject:p];
+                else if(MCDHasTap(p)){
+                    for(UIView *child in p.subviews)if([child isKindOfClass:UIImageView.class]){
+                        CGRect g=MCDRect(child,w);
+                        if(fabs(g.size.width-f.size.width)<4&&fabs(g.size.height-f.size.height)<4&&
+                           fabs(CGRectGetMidX(g)-CGRectGetMidX(f))<3&&fabs(CGRectGetMidY(g)-CGRectGetMidY(f))<3)
+                            [matched addObject:child];
+                    }
                 }
+                if(matched.count==1){
+                    NSMutableArray *out=[title isEqualToString:@"麦乐送"]?left:right;UIView *image=matched.firstObject;
+                    if(![out containsObject:image])[out addObject:(UIImageView *)image];break;
+                }
+                if(matched.count>1)break;
             }
         }
     }
     for(UIView *child in v.subviews)MCDSkinFindLabels(child,w,left,right,depth+1,budget);
 }
 static NSArray *MCDSkinTargets(UIWindow *w,UIViewController *top) {
-    if(!w||!top||!MCDTabs(top)||MCDTabs(top).selectedIndex!=0)return nil;
+    if(!w||!top)return nil;
+    UITabBarController *tabs=MCDTabs(top);
+    if(tabs?tabs.selectedIndex!=0:!(MCDSkinCapturePending&&MCDSkinDefaultHome(w,top)))return nil;
     NSMutableArray *left=[NSMutableArray array],*right=[NSMutableArray array];NSUInteger budget=4000;
     MCDSkinFindLabels(top.viewIfLoaded,w,left,right,0,&budget);
     if(!budget||left.count!=1||right.count!=1)return nil;
-    UIImageView *a=left[0],*b=right[0];if(a.superview!=b.superview)return nil;
+    UIImageView *a=left[0],*b=right[0];if(a==b)return nil;
     CGRect x=MCDRect(a,w),y=MCDRect(b,w);
-    if(fabs(CGRectGetMaxX(x)-CGRectGetMinX(y))>10||fabs(CGRectGetMinY(x)-CGRectGetMinY(y))>3)return nil;
+    if(fabs(CGRectGetMaxX(x)-CGRectGetMinX(y))>10||fabs(CGRectGetMinY(x)-CGRectGetMinY(y))>3||CGRectGetMidX(x)>=CGRectGetMidX(y))return nil;
     UITableViewCell *cell=MCDCell(a);if(!cell||cell!=MCDCell(b))return nil;
     NSMutableArray *bg=[NSMutableArray array];
     for(UIView *v in cell.subviews)if([v isKindOfClass:UIImageView.class]&&v!=a&&v!=b&&CGRectGetWidth(MCDRect(v,w))>CGRectGetWidth(w.bounds)*0.95)[bg addObject:v];
@@ -75,35 +110,34 @@ static BOOL MCDSaveCurrentSkin(NSArray *targets){
     if(!data.length||data.length>=12000000||![data writeToURL:MCDSkinURL() options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil])return NO;
     MCDSkinImages=images;return YES;
 }
+static void MCDCaptureSkinPending(UIWindow *w,UIViewController *top) {
+    if(!MCDSkinCapturePending||!w||!top||MCDArmed||MCDKeyboard||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||MCDSensitiveController(top))return;
+    if(!MCDSkinDefaultHome(w,top)){
+        if(MCDHomeState(w,top,NO))MCDSkinFinding=@"等待默认皮肤的两个点餐副标题";
+        return;
+    }
+    MCDRestoreSkin();
+    NSArray *targets=MCDSkinTargets(w,top);
+    if(!targets){MCDSkinFinding=@"默认首页已识别，未匹配图像控件；请采集当前页诊断";return;}
+    CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();if(now<MCDSkinNextSaveAttempt)return;
+    MCDSkinNextSaveAttempt=now+3.0;
+    if(MCDSaveCurrentSkin(targets)){
+        MCDSkinCapturePending=NO;MCDSkinNextSaveAttempt=0;MCDSkinEnabled=YES;
+        MCDSkinFinding=@"已保存当前默认首页图像，联网后可使用";MCDSavePreferences();
+        UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"默认首页皮肤已保存" message:@"恢复联网后将使用刚刚保存的图像。" preferredStyle:UIAlertControllerStyleAlert];
+        [notice addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if(MCDDiagnosticPresenter(w)==top&&!top.presentedViewController)[top presentViewController:notice animated:YES completion:nil];
+        });
+    }else MCDSkinFinding=@"已匹配默认首页，等待图像加载后自动重试保存";
+}
 static void MCDApplySkin(UIWindow *w,UIViewController *top){
-    if(!MCDSkinEnabled&&!MCDSkinCapturePending){MCDRestoreSkin();return;}
+    if(MCDSkinCapturePending){MCDCaptureSkinPending(w,top);return;}
+    if(!MCDSkinEnabled){MCDRestoreSkin();return;}
     UITabBarController *tabs=MCDEntryContext(w,top);
     if(!tabs||tabs.selectedIndex!=0){MCDRestoreSkin();return;}
-    BOOL offlineCandidate=tabs.viewControllers.count==4 && MCDHomeState(w,top,NO);
     NSArray *targets=MCDSkinTargets(w,top);
-    if(MCDSkinCapturePending){
-        // The user armed a capture and opened the offline default homepage.
-        // Never paint cached images before the new capture has finished.
-        MCDRestoreSkin();
-        if(!offlineCandidate){MCDSkinFinding=@"等待离线四项底栏的默认首页";return;}
-        if(!targets){MCDSkinFinding=@"已识别四项首页，未匹配到默认皮肤的图像控件";return;}
-        CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
-        if(now<MCDSkinNextSaveAttempt)return;
-        MCDSkinNextSaveAttempt=now+3.0;
-        if(MCDSaveCurrentSkin(targets)){
-            MCDSkinCapturePending=NO;MCDSkinNextSaveAttempt=0;
-            MCDSkinEnabled=YES;MCDSkinFinding=@"已保存当前首页图像，联网后可使用";MCDSavePreferences();
-            UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"默认首页皮肤已保存" message:@"恢复联网后将使用刚刚保存的图像。"
-                preferredStyle:UIAlertControllerStyleAlert];
-            [notice addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if(MCDDiagnosticPresenter(w)==top&&!top.presentedViewController)
-                    [top presentViewController:notice animated:YES completion:nil];
-            });
-            return;
-        }
-        MCDSkinFinding=@"已找到控件，等待图像加载后自动重试保存";return;
-    }
     if(!targets){MCDRestoreSkin();if(MCDSkinEnabled)MCDSkinFinding=@"未匹配到当前首页皮肤控件";return;}
     if(!MCDSkinEnabled)return;MCDLoadSkin();if(MCDSkinImages.count!=3){MCDSkinFinding=@"尚未保存默认图片，请先执行离线采集";return;}
     if(!MCDSkinOriginals){MCDSkinOriginals=[NSMapTable weakToStrongObjectsMapTable];MCDSkinReplacements=[NSMapTable weakToStrongObjectsMapTable];}

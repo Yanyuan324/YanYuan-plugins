@@ -158,4 +158,8 @@ typedef enum { MCD_BALANCE_EDGE, MCD_BALANCE_FULL, MCD_BALANCE_COMPACT } MCDBala
 static inline MCDBalanceMode mcd_balance_fallback(MCDBalanceMode mode) {
     return mode==MCD_BALANCE_FULL?MCD_BALANCE_COMPACT:MCD_BALANCE_EDGE;
 }
+// Independent surface may select only the already verified endpoints.
+static inline size_t mcd_standalone_target(size_t count,bool mine){
+    return (count==4||count==5)?(mine?count-1:0):count;
+}
 #endif
