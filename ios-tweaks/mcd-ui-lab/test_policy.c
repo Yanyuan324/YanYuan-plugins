@@ -22,5 +22,15 @@ int main(void) {
     assert(!mcd_can_filter(a,5,0));
     a[2]=MCD_DRAW;
     assert(!mcd_can_filter(a,5,0));
-    puts("17 conservative policy assertions passed");
+    MCDTabKind four[]={MCD_HOME,MCD_DRAW,MCD_MALL,MCD_MINE};
+    assert(mcd_tab_kind("奖励计划")==MCD_DRAW);
+    assert(mcd_can_filter(four,4,0));
+    assert(!mcd_can_filter(four,4,3));
+    four[1]=MCD_GOLD;
+    assert(!mcd_can_filter(four,4,0));
+    four[1]=MCD_DRAW; four[2]=MCD_UNKNOWN;
+    assert(!mcd_can_filter(four,4,0));
+    MCDTabKind swapped[]={MCD_HOME,MCD_MALL,MCD_GOLD,MCD_DRAW,MCD_MINE};
+    assert(!mcd_can_filter(swapped,5,0));
+    puts("23 conservative policy assertions passed");
 }
