@@ -137,5 +137,9 @@ int main(void) {
     assert(mcd_ui_label("麦乐送")==31 && mcd_ui_label("企业团餐")==40);
     assert(!mcd_ui_label("用户13800138000") && !mcd_ui_label("登录") && !mcd_ui_label(NULL));
     assert(mcd_diagnostic_capacity(4,899) && !mcd_diagnostic_capacity(5,0) && !mcd_diagnostic_capacity(0,900));
-    puts("V10 diagnostic passed: 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    for (unsigned flags=0;flags<16;flags++) for (size_t pages=0;pages<7;pages++) {
+        assert(mcd_manual_can_capture(flags&1,flags&2,flags&4,flags&8,pages)==(flags==9 && pages<5));
+        assert(mcd_manual_can_export(flags&1,flags&4,flags&8,pages)==((flags==9 || flags==11) && pages>0 && pages<=5));
+    }
+    puts("V11 manual diagnostic passed: 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

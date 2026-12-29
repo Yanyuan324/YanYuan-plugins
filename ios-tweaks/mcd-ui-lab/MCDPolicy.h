@@ -105,6 +105,13 @@ enum { MCD_DIAG_MAX_PAGES=5, MCD_DIAG_MAX_NODES=900 };
 static inline bool mcd_diagnostic_capacity(size_t pages,size_t nodes) {
     return pages<MCD_DIAG_MAX_PAGES && nodes<MCD_DIAG_MAX_NODES;
 }
+// Manual diagnosis never proceeds without an explicit action and eligible context.
+static inline bool mcd_manual_can_capture(bool armed,bool finished,bool exporting,bool eligible,size_t pages) {
+    return armed && !finished && !exporting && eligible && mcd_diagnostic_capacity(pages,0);
+}
+static inline bool mcd_manual_can_export(bool armed,bool exporting,bool eligible,size_t pages) {
+    return armed && !exporting && eligible && pages>0 && pages<=MCD_DIAG_MAX_PAGES;
+}
 // Never report arbitrary text: fixed user-visible feature categories only.
 static inline int mcd_ui_label(const char *s) {
     if (!s) return 0;

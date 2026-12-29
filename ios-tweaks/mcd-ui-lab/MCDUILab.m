@@ -228,7 +228,7 @@ __attribute__((unused)) static NSUInteger MCDSharedGestures(UIView *bar) {
     for (UIView *p=bar.superview;p;p=p.superview) n+=MCDGestures(p);
     return n;
 }
-static BOOL MCDStillBound(UIWindow *w, UITabBar *bar, NSArray<UIView *> *row) {
+__attribute__((unused)) static BOOL MCDStillBound(UIWindow *w, UITabBar *bar, NSArray<UIView *> *row) {
     if (!MCDLive(bar,w) || !bar.userInteractionEnabled) return NO;
     NSUInteger seen=0;
     for (UIView *v in bar.subviews) {
@@ -400,255 +400,245 @@ static NSDictionary *MCDCollectPage(UIWindow *w, UIViewController *top) {
         }
         glass[@"barChildren"]=children;
     }
-    return @{@"window":MCDFrame(w.bounds),@"controllers":controllers,@"nodes":nodes,@"liquidGlass":glass,
+    NSMutableArray<UITabBar *> *visibleBars=[NSMutableArray array];
+    NSUInteger barBudget=6000;
+    MCDCollectBars(w,w,visibleBars,&barBudget,0);
+    NSMutableArray *barInventory=[NSMutableArray array];
+    for (UITabBar *visibleBar in visibleBars) {
+        NSMutableArray *children=[NSMutableArray array];
+        for (UIView *v in visibleBar.subviews) {
+            if (children.count>=40) break;
+            if (!MCDLive(v,w)) continue;
+            MCDTabKind kind=MCDItemLabel(v,w);
+            [children addObject:@{@"id":[indices objectForKey:v]?:@(-1),
+                @"class":MCDPublicClass(v,custom),@"frame":MCDFrame(MCDRect(v,w)),
+                @"knownTabKind":@(kind)}];
+        }
+        [barInventory addObject:@{@"id":[indices objectForKey:visibleBar]?:@(-1),
+            @"frame":MCDFrame(MCDRect(visibleBar,w)),@"children":children,
+            @"selectedIndex":@(visibleBar.selectedItem?[visibleBar.items indexOfObjectIdenticalTo:visibleBar.selectedItem]:NSNotFound)}];
+    }
+    return @{@"window":MCDFrame(w.bounds),@"controllers":controllers,@"nodes":nodes,@"liquidGlass":glass,@"barInventory":barInventory,
         @"truncated":@(truncated),@"homeWholeWindow":@(mask==3),@"homeCurrentPage":@(topHome),
         @"tabNodeIDs":tabIDs,@"nativeTabMapping":@(mapping),@"mappingStatus":mappingStatus,@"voiceOver":@(UIAccessibilityIsVoiceOverRunning()),
         @"switchControl":@(UIAccessibilityIsSwitchControlRunning())};
 }
-// Temporary, user-initiated diagnostic only; no home UI mutation, no production gesture.
+// V11: read-only, user-driven. A non-key compact window isolates controls from
+// app gestures. No page collection or export is triggered by a timer.
 static NSMutableArray<NSDictionary *> *MCDPages;
-static NSUInteger MCDGeneration=0, MCDPromptAttempts=0;
-static BOOL MCDPromptShown=NO, MCDPromptQueued=NO, MCDKeyboard=NO;
+static BOOL MCDPromptShown=NO, MCDPromptQueued=NO, MCDKeyboard=NO, MCDArmed=NO, MCDExporting=NO, MCDFinished=NO;
+static NSUInteger MCDPromptAttempts=0, MCDExportGeneration=0;
 static __weak UIAlertController *MCDPrompt;
-static __weak UIWindow *MCDProbeWindow;
-static __weak UIViewController *MCDProbePage;
-static NSArray<UIView *> *MCDProbeRow;
-static UILongPressGestureRecognizer *MCDProbe;
-static NSMutableDictionary *MCDProbeReport;
-static NSTimer *MCDProbeWatch;
-static void MCDClearProbe(void) {
-    [MCDProbeWatch invalidate]; MCDProbeWatch=nil;
-    if (MCDProbe.view) [MCDProbe.view removeGestureRecognizer:MCDProbe];
-    MCDProbe=nil; MCDProbeWindow=nil; MCDProbePage=nil; MCDProbeRow=nil;
+static NSTimer *MCDPanelTimer;
+static UILabel *MCDStatus;
+static UIButton *MCDCaptureButton,*MCDFinishButton;
+static UIWindow *MCDPanel;
+static NSString *MCDStatusText;
+static CGPoint MCDOrigin;
+static BOOL MCDHasOrigin=NO;
+static void MCDRefreshPanel(void);
+static void MCDSetStatus(NSString *s) { MCDStatusText=[s copy]; MCDStatus.text=s; }
+static void MCDUpdateButtons(void) {
+    MCDCaptureButton.enabled=mcd_manual_can_capture(MCDArmed,MCDFinished,MCDExporting,true,MCDPages.count);
+    MCDFinishButton.enabled=mcd_manual_can_export(MCDArmed,MCDExporting,true,MCDPages.count);
 }
-static BOOL MCDProbeContext(void) {
-    UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
-    UITabBar *bar=(UITabBar *)MCDProbeRow.firstObject.superview;
-    return w && w==MCDProbeWindow && top==MCDProbePage && !MCDKeyboard &&
-        !UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning() &&
-        MCDStillBound(w,bar,MCDProbeRow) && MCDAtHome(w,top);
-}
-@interface MCDLab10Probe : NSObject <UIGestureRecognizerDelegate>
-- (void)probe:(UILongPressGestureRecognizer *)g;
-@end
-@implementation MCDLab10Probe
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    if (g!=MCDProbe || MCDKeyboard || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
-        !MCDProbeContext()) return NO;
-    // Count only anonymous acceptance/rejection, not touch locations.
-    NSString *reason=nil;
-    CGPoint point=[touch locationInView:MCDProbeWindow];
-    CGRect bounds=MCDProbeWindow.bounds;
-    if (!MCDInside(touch.view,g.view)) reason=@"outsideHost";
-    else if (point.y<CGRectGetMinY(bounds)+MCDProbeWindow.safeAreaInsets.top+48 ||
-             point.y>CGRectGetMaxY(bounds)-MCDProbeWindow.safeAreaInsets.bottom-54) reason=@"edgeExcluded";
-    for (UIView *v=touch.view;!reason && v && v!=g.view;v=v.superview) {
-        if (MCDSkipText(v) || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UITabBar.class] ||
-            [v isKindOfClass:UINavigationBar.class]) { reason=@"controlExcluded"; break; }
-        for (UIGestureRecognizer *r in v.gestureRecognizers)
-            if (r.enabled && ([r isKindOfClass:UITapGestureRecognizer.class] ||
-                              [r isKindOfClass:UILongPressGestureRecognizer.class])) { reason=@"localGestureExcluded"; break; }
+static BOOL MCDSensitiveController(UIViewController *top) {
+    NSArray *excluded=@[@"登录",@"登录/注册",@"支付",@"收银台",@"确认订单",@"订单详情",@"个人资料",@"地址管理",@"购物车",@"账户安全",@"修改手机号",@"我的订单"];
+    for (UIViewController *p=top;p;p=p.parentViewController) {
+        for (NSString *title in @[p.navigationItem.title?:@"",p.title?:@""]) {
+            for (NSString *term in excluded) if ([title containsString:term]) return YES;
+        }
     }
-    NSString *k=reason?@"rejectedTouch":@"acceptedTouch";
-    MCDProbeReport[k]=@([MCDProbeReport[k] unsignedIntegerValue]+1);
-    if(reason) MCDProbeReport[reason]=@([MCDProbeReport[reason] unsignedIntegerValue]+1);
-    return reason==nil;
+    return NO;
 }
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (g!=MCDProbe || MCDKeyboard || !MCDProbeContext()) return NO;
-    MCDProbeReport[@"shouldBegin"]=@([MCDProbeReport[@"shouldBegin"] unsignedIntegerValue]+1);
-    return g.numberOfTouches==3;
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return g==MCDProbe && other!=MCDProbe;
-}
-- (void)probe:(UILongPressGestureRecognizer *)g {
-    if (g!=MCDProbe) return;
-    NSString *key=nil;
-    if (g.state==UIGestureRecognizerStateBegan) key=@"began";
-    else if (g.state==UIGestureRecognizerStateEnded) key=@"ended";
-    else if (g.state==UIGestureRecognizerStateCancelled) key=@"cancelled";
-    else if (g.state==UIGestureRecognizerStateFailed) key=@"failed";
-    if(key) MCDProbeReport[key]=@([MCDProbeReport[key] unsignedIntegerValue]+1);
-}
-@end
-static MCDLab10Probe *MCDProbeTarget;
-static void MCDShowResults(UIWindow *w, NSUInteger retries);
-static void MCDCapture(UIWindow *w, BOOL probe, NSUInteger generation, NSUInteger retries);
-static void MCDScheduleCapture(UIWindow *w, NSUInteger seconds, BOOL probe) {
-    NSUInteger generation=++MCDGeneration;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        MCDCapture(w,probe,generation,5);
-    });
+static UIViewController *MCDDiagnosticPresenter(UIWindow *w) {
+    if (!w || !w.isKeyWindow || MCDKeyboard || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return nil;
+    UIViewController *root=w.rootViewController,*top=MCDTop(root);
+    if (!top || top.viewIfLoaded.window!=w ||
+        [top isKindOfClass:UIAlertController.class] || [top isKindOfClass:UIActivityViewController.class]) return nil;
+    for (UIViewController *c=top;c;c=c.parentViewController) {
+        if (c.presentedViewController || c.isBeingPresented || c.isBeingDismissed ||
+            c.isMovingToParentViewController || c.isMovingFromParentViewController || c.transitionCoordinator) return nil;
+        if (c.presentingViewController) {
+            // Accept a stable fullscreen presented container, not an alert,
+            // sheet or partially covering page.
+            if (c.modalPresentationStyle!=UIModalPresentationFullScreen ||
+                !c.viewIfLoaded || c.viewIfLoaded.window!=w ||
+                !CGRectContainsRect(CGRectInset(MCDRect(c.viewIfLoaded,w),-2,-2),w.bounds)) return nil;
+        }
+    }
+    return top;
 }
 static NSData *MCDReportData(void) {
-    return [NSJSONSerialization dataWithJSONObject:@{@"schema":@"mcd-ui-diagnostic-10",
+    return [NSJSONSerialization dataWithJSONObject:@{@"schema":@"mcd-ui-diagnostic-11",
         @"labelLegend":MCDKnownNames(),@"pages":MCDPages?:@[]} options:NSJSONWritingSortedKeys error:nil];
 }
-static void MCDShare(UIWindow *w) {
-    NSData *data=MCDReportData();
+static void MCDStopPanel(void) {
+    ++MCDExportGeneration;
+    MCDArmed=NO;
+    [MCDPanelTimer invalidate]; MCDPanelTimer=nil;
+    MCDPanel.hidden=YES; MCDPanel.rootViewController=nil; MCDPanel=nil;
+    MCDStatus=nil; MCDCaptureButton=nil; MCDFinishButton=nil;
+    MCDStatusText=nil; MCDHasOrigin=NO;
+    MCDPages=nil; MCDFinished=NO; MCDExporting=NO;
+}
+static void MCDCaptureNow(void) {
+    if (!MCDArmed || MCDExporting || MCDFinished) return;
+    UIWindow *w=MCDActiveWindow();
+    UIViewController *top=MCDDiagnosticPresenter(w);
+    if (!top || MCDSensitiveController(top)) { MCDSetStatus(@"当前页不可采集，请返回公开页"); return; }
+    if (!mcd_manual_can_capture(MCDArmed,MCDFinished,MCDExporting,true,MCDPages.count)) { MCDSetStatus(@"已达上限，请结束导出"); MCDUpdateButtons(); return; }
+    // Panel is a separate non-key window, never part of the inspected hierarchy.
+    NSDictionary *page=MCDCollectPage(w,top);
+    if ([page[@"nodes"] count]==0) { MCDSetStatus(@"未发现控件，请重试"); return; }
+    [MCDPages addObject:page];
+    MCDSetStatus([NSString stringWithFormat:@"已采集 %lu/5 页 · 本页 %lu 控件%@",
+        (unsigned long)MCDPages.count,(unsigned long)[page[@"nodes"] count],[page[@"truncated"] boolValue]?@"（部分）":@""]);
+    MCDUpdateButtons();
+}
+static void MCDFinishNow(void) {
+    if (!mcd_manual_can_export(MCDArmed,MCDExporting,true,MCDPages.count)) return;
+    UIWindow *w=MCDActiveWindow();
+    UIViewController *top=MCDDiagnosticPresenter(w);
+    if (!top || MCDSensitiveController(top)) { MCDSetStatus(@"返回公开页后再导出"); return; }
+    MCDFinished=YES;
     NSMutableArray<NSData *> *parts=[NSMutableArray array];
+    NSData *data=MCDReportData();
     const NSUInteger maxPart=4*1024*1024;
     if (data.length && data.length<=maxPart) [parts addObject:data];
     else for (NSUInteger i=0;i<MCDPages.count;i++) {
-        NSData *part=[NSJSONSerialization dataWithJSONObject:@{@"schema":@"mcd-ui-diagnostic-10",
+        NSData *part=[NSJSONSerialization dataWithJSONObject:@{@"schema":@"mcd-ui-diagnostic-11",
             @"part":@(i+1),@"totalParts":@(MCDPages.count),@"labelLegend":MCDKnownNames(),@"pages":@[MCDPages[i]]}
             options:NSJSONWritingSortedKeys error:nil];
         if (!part.length || part.length>maxPart) { [parts removeAllObjects]; break; }
         [parts addObject:part];
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.75*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-        UIViewController *top=MCDPresenter(w);
-        if (!top || MCDActiveWindow()!=w || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
-        NSMutableArray<NSURL *> *urls=[NSMutableArray array];
-        for (NSData *part in parts) {
-            NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-                [NSString stringWithFormat:@"MCD-UI-Diagnostic-%@.json",NSUUID.UUID.UUIDString]]];
-            if (![part writeToURL:url options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil]) break;
-            [urls addObject:url];
-        }
-        if (!urls.count || urls.count!=parts.count) {
+    NSMutableArray<NSURL *> *urls=[NSMutableArray array];
+    for (NSData *part in parts) {
+        NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"MCD-UI-Diagnostic-%@.json",NSUUID.UUID.UUIDString]]];
+        if (![part writeToURL:url options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil]) break;
+        [urls addObject:url];
+    }
+    if (!urls.count || urls.count!=parts.count) {
+        for (NSURL *url in urls) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        MCDSetStatus(@"导出失败，数据仍保留，请重试"); MCDUpdateButtons(); return;
+    }
+    NSUInteger exportGeneration=++MCDExportGeneration;
+    MCDExporting=YES; MCDUpdateButtons(); MCDPanel.hidden=YES;
+    UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:urls applicationActivities:nil];
+    if (share.popoverPresentationController) {
+        share.popoverPresentationController.sourceView=top.viewIfLoaded;
+        share.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(top.view.bounds),CGRectGetMidY(top.view.bounds),1,1);
+    }
+    share.completionWithItemsHandler=^(__unused UIActivityType type,BOOL complete,__unused NSArray *items,NSError *e){
+        for (NSURL *url in urls) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        if (exportGeneration!=MCDExportGeneration) return;
+        MCDExporting=NO;
+        if (complete && !e) { MCDStopPanel(); return; }
+        MCDSetStatus(@"已结束采集，可再次导出"); MCDUpdateButtons(); MCDRefreshPanel();
+    };
+    [top presentViewController:share animated:YES completion:nil];
+    // If UIKit rejects presentation, keep all data and the manual export control.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (MCDArmed && MCDExporting && exportGeneration==MCDExportGeneration && !share.presentingViewController && !share.isBeingPresented) {
             for (NSURL *url in urls) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-            UIAlertController *warn=[UIAlertController alertControllerWithTitle:@"诊断文件未生成"
-                message:@"报告过大或文件写入失败，请使用复制精简摘要，或重新采集较少页面。"
-                preferredStyle:UIAlertControllerStyleAlert];
-            [warn addAction:[UIAlertAction actionWithTitle:@"返回结果" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDShowResults(w,3); });
-            }]];
-            [top presentViewController:warn animated:YES completion:nil];
-            return;
+            MCDExporting=NO; MCDSetStatus(@"分享页未打开，请重试"); MCDUpdateButtons(); MCDRefreshPanel();
         }
-        UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:urls applicationActivities:nil];
-        if (share.popoverPresentationController) {
-            share.popoverPresentationController.sourceView=top.viewIfLoaded;
-            share.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(top.view.bounds),CGRectGetMidY(top.view.bounds),1,1);
-        }
-        share.completionWithItemsHandler=^(__unused UIActivityType type,BOOL complete,__unused NSArray *items,__unused NSError *e){
-            for (NSURL *url in urls) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-            if (!complete) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDShowResults(w,3); });
-        };
-        [top presentViewController:share animated:YES completion:nil];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-            for (NSURL *url in urls) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-        });
     });
 }
-static void MCDShowResults(UIWindow *w, NSUInteger retries) {
-    if (!w || MCDActiveWindow()!=w || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
-    UIViewController *top=MCDPresenter(w);
-    if (!top) {
-        if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDShowResults(w,retries-1); });
-        return;
-    }
-    NSDictionary *last=MCDPages.lastObject;
-    NSDictionary *probe=last[@"probe"];
-    NSString *probeText=probe?[NSString stringWithFormat:@"\n三指试验：注册%@，接收%@，拒绝%@，开始%@，结束%@。",
-        probe[@"installed"]?:@0,probe[@"acceptedTouch"]?:@0,probe[@"rejectedTouch"]?:@0,probe[@"began"]?:@0,probe[@"ended"]?:@0]:@"";
-    NSString *msg=[NSString stringWithFormat:@"已收集 %lu 页，本页 %lu 个可见控件%@。%@\n可继续采集下一页，最后分享一个 JSON 文件，不包含账号、订单、图片或任意原始文字。",
-        (unsigned long)MCDPages.count,(unsigned long)[last[@"nodes"] count],[last[@"truncated"] boolValue]?@"（达到上限）":@"",probeText];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 10：诊断结果"
-        message:msg preferredStyle:UIAlertControllerStyleAlert];
-    if (MCDPages.count<MCD_DIAG_MAX_PAGES)
-        [a addAction:[UIAlertAction actionWithTitle:@"20 秒后采集下一页" style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *act){ MCDScheduleCapture(w,20,NO); }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"分享累计 JSON 文件" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *act){ MCDShare(w); }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"复制精简摘要" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *act){
-            NSDictionary *latest=MCDPages.lastObject;
-            NSDictionary *brief=@{@"pages":@(MCDPages.count),@"nodes":@([latest[@"nodes"] count]),
-                @"homeWholeWindow":latest[@"homeWholeWindow"]?:@NO,@"homeCurrentPage":latest[@"homeCurrentPage"]?:@NO,
-                @"tabNodeIDs":latest[@"tabNodeIDs"]?:@[],@"probe":latest[@"probe"]?:@{}};
-            NSData *raw=[NSJSONSerialization dataWithJSONObject:brief options:NSJSONWritingSortedKeys error:nil];
-            NSString *text=[[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
-            if (text.length) [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text":text}]
-                options:@{UIPasteboardOptionLocalOnly:@YES,UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:180]}];
-        }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"结束诊断" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *act){
-        ++MCDGeneration; MCDClearProbe(); MCDPages=nil;
-    }]];
+@interface MCDLab11Window : UIWindow
+@end
+@implementation MCDLab11Window
+- (BOOL)canBecomeKeyWindow { return NO; }
+@end
+@interface MCDLab11Actions : NSObject
+- (void)capture:(id)sender;
+- (void)finish:(id)sender;
+- (void)close:(id)sender;
+- (void)drag:(UIPanGestureRecognizer *)gesture;
+@end
+@implementation MCDLab11Actions
+- (void)capture:(__unused id)sender { MCDCaptureNow(); }
+- (void)finish:(__unused id)sender { MCDFinishNow(); }
+- (void)close:(__unused id)sender {
+    if (!MCDPages.count) { MCDStopPanel(); return; }
+    UIViewController *top=MCDDiagnosticPresenter(MCDActiveWindow());
+    if (!top || MCDSensitiveController(top)) { MCDSetStatus(@"返回公开页后可关闭"); return; }
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"关闭诊断"
+        message:@"尚未导出的诊断数据将丢弃。" preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"继续诊断" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"丢弃并关闭" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *act){ MCDStopPanel(); }]];
     [top presentViewController:a animated:YES completion:nil];
 }
-static void MCDCaptureConfirmed(UIWindow *w,UIViewController *top,BOOL probe,NSUInteger generation) {
-    if (generation!=MCDGeneration || MCDActiveWindow()!=w || MCDPresenter(w)!=top ||
-        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive || MCDKeyboard) return;
-    if (!MCDPages) MCDPages=[NSMutableArray array];
-    if (!mcd_diagnostic_capacity(MCDPages.count,0)) { MCDShowResults(w,2); return; }
-    NSMutableDictionary *page=[MCDCollectPage(w,top) mutableCopy];
-    if (!probe) { [MCDPages addObject:page]; MCDShowResults(w,3); return; }
-    MCDClearProbe();
-    MCDProbeReport=[@{@"installed":@NO,@"acceptedTouch":@0,@"rejectedTouch":@0,@"shouldBegin":@0,
-        @"began":@0,@"ended":@0,@"cancelled":@0,@"failed":@0} mutableCopy];
-    BOOL isHome=[page[@"homeWholeWindow"] boolValue] && [page[@"homeCurrentPage"] boolValue] && [page[@"tabNodeIDs"] count]>=4;
-    if (!isHome || UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) {
-        MCDProbeReport[@"reason"]=@"v9_home_or_accessibility_gate";
-        page[@"probe"]=[MCDProbeReport copy];
-        [MCDPages addObject:page]; MCDShowResults(w,3); return;
-    }
-    // Explicit 12-second test on a confirmed home, cancelled on background.
-    if (!MCDProbeTarget) MCDProbeTarget=[MCDLab10Probe new];
-    MCDProbe=[[UILongPressGestureRecognizer alloc] initWithTarget:MCDProbeTarget action:@selector(probe:)];
-    MCDProbe.numberOfTouchesRequired=3; MCDProbe.minimumPressDuration=1.0; MCDProbe.allowableMovement=12;
-    MCDProbe.cancelsTouchesInView=NO; MCDProbe.delaysTouchesBegan=NO; MCDProbe.delaysTouchesEnded=NO;
-    MCDProbe.delegate=MCDProbeTarget;
-    MCDProbeWindow=w; MCDProbePage=top; MCDProbeRow=MCDVerifiedRow(w,YES,nil);
-    if (!MCDProbeRow) { MCDClearProbe(); page[@"probe"]=@{@"installed":@NO,@"reason":@"row_changed"}; [MCDPages addObject:page]; MCDShowResults(w,3); return; }
-    [top.viewIfLoaded addGestureRecognizer:MCDProbe];
-    MCDProbeReport[@"installed"]=@YES;
-    MCDProbeWatch=[NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(__unused NSTimer *t){
-        if (generation!=MCDGeneration) { MCDClearProbe(); return; }
-        if (!MCDProbeContext()) {
-            MCDProbeReport[@"reason"]=@"page_or_home_changed";
-            NSDictionary *final=[MCDProbeReport copy];
-            ++MCDGeneration; MCDClearProbe();
-            page[@"probe"]=final;
-            if (MCDPages.count<MCD_DIAG_MAX_PAGES) [MCDPages addObject:page];
-        }
-    }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,12*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        if (generation!=MCDGeneration) return;
-        if (MCDActiveWindow()!=w || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) { MCDClearProbe(); return; }
-        MCDProbeReport[@"homeStillBound"]=@(MCDProbeContext());
-        MCDClearProbe();
-        page[@"probe"]=[MCDProbeReport copy];
-        [MCDPages addObject:page];
-        MCDShowResults(w,3);
-    });
+- (void)drag:(UIPanGestureRecognizer *)gesture {
+    if (!MCDPanel) return;
+    CGPoint delta=[gesture translationInView:MCDPanel.rootViewController.view];
+    MCDOrigin=CGPointMake(MCDPanel.frame.origin.x+delta.x,MCDPanel.frame.origin.y+delta.y);
+    MCDHasOrigin=YES;
+    [gesture setTranslation:CGPointZero inView:MCDPanel.rootViewController.view];
+    MCDRefreshPanel();
 }
-
-static void MCDCapture(UIWindow *w, BOOL probe, NSUInteger generation, NSUInteger retries) {
-    if (!w || MCDActiveWindow()!=w || generation!=MCDGeneration ||
-        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive || MCDKeyboard) return;
-    UIViewController *top=MCDPresenter(w);
-    if (!top) {
-        if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
-            MCDCapture(w,probe,generation,retries-1);
-        });
-        return;
+@end
+static MCDLab11Actions *MCDActions;
+static UIButton *MCDButton(NSString *title,CGRect frame,SEL action) {
+    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame=frame; b.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b addTarget:MCDActions action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+static void MCDCreatePanel(UIWindowScene *scene) {
+    MCDPanel.hidden=YES; MCDPanel.rootViewController=nil;
+    MCDPanel=[[MCDLab11Window alloc] initWithWindowScene:scene];
+    MCDPanel.windowLevel=UIWindowLevelNormal+1;
+    MCDPanel.backgroundColor=UIColor.clearColor;
+    UIViewController *vc=[UIViewController new];
+    vc.view.backgroundColor=UIColor.secondarySystemBackgroundColor;
+    vc.view.layer.cornerRadius=14; vc.view.layer.masksToBounds=YES;
+    vc.view.layer.borderWidth=1; vc.view.layer.borderColor=UIColor.separatorColor.CGColor;
+    MCDPanel.rootViewController=vc;
+    if (!MCDActions) MCDActions=[MCDLab11Actions new];
+    MCDStatus=[[UILabel alloc] initWithFrame:CGRectMake(8,3,284,30)];
+    MCDStatus.font=[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    MCDStatus.textColor=UIColor.labelColor; MCDStatus.textAlignment=NSTextAlignmentCenter;
+    MCDStatus.adjustsFontSizeToFitWidth=YES; MCDStatus.minimumScaleFactor=0.75;
+    MCDStatus.text=MCDStatusText; MCDStatus.userInteractionEnabled=YES;
+    [MCDStatus addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:MCDActions action:@selector(drag:)]];
+    [vc.view addSubview:MCDStatus];
+    MCDCaptureButton=MCDButton(@"采集公开页",CGRectMake(4,32,120,44),@selector(capture:));
+    MCDFinishButton=MCDButton(@"结束导出",CGRectMake(126,32,120,44),@selector(finish:));
+    UIButton *close=MCDButton(@"×",CGRectMake(248,32,48,44),@selector(close:));
+    close.accessibilityLabel=@"关闭诊断";
+    for (UIButton *b in @[MCDCaptureButton,MCDFinishButton,close]) [vc.view addSubview:b];
+    MCDUpdateButtons();
+}
+static void MCDRefreshPanel(void) {
+    if (!MCDArmed || MCDExporting || MCDKeyboard || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
+        MCDPanel.hidden=YES; return;
     }
-    // The user has explicitly selected an intended page. Confirm other pages
-    // again after navigation, and skip known sensitive navigation titles.
-    NSString *title=top.navigationItem.title;
-    NSArray *excluded=@[@"登录",@"登录/注册",@"支付",@"收银台",@"确认订单",@"订单详情",@"个人资料",@"地址管理",@"购物车"];
-    BOOL sensitive=[excluded containsObject:title?:@""];
-    if (probe && !sensitive) {
-        NSArray *row=MCDVerifiedRow(w,YES,nil);
-        if (row.count>=4 && MCDAtHome(w,top)) { MCDCaptureConfirmed(w,top,YES,generation); return; }
-    }
-    UIAlertController *confirm=[UIAlertController alertControllerWithTitle:@"确认当前诊断页"
-        message:sensitive?@"当前为敏感业务页面，不采集。请返回首页或设置后重试。":
-            @"请确认当前为首页、设置或其他公开展示页面，非登录、账号详情、订单或支付。仅收集可见界面结构。"
-        preferredStyle:UIAlertControllerStyleAlert];
-    if (!sensitive) [confirm addAction:[UIAlertAction actionWithTitle:@"确认采集当前页" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *act){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.75*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-                MCDCaptureConfirmed(w,top,probe,generation);
-            });
-        }]];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"20 秒后重新选择页面" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *act){ MCDScheduleCapture(w,20,probe); }]];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [top presentViewController:confirm animated:YES completion:nil];
+    UIWindow *w=MCDActiveWindow();
+    UIViewController *top=MCDTop(w.rootViewController);
+    // Visibility does not depend on the strict presenter lookup. If a capture
+    // is temporarily unavailable, its button reports that explicitly.
+    if (!w || !w.windowScene || MCDSensitiveController(top) || [top isKindOfClass:UIAlertController.class] ||
+        [top isKindOfClass:UIActivityViewController.class]) { MCDPanel.hidden=YES; return; }
+    if (!MCDPanel || MCDPanel.windowScene!=w.windowScene) MCDCreatePanel(w.windowScene);
+    CGRect safe=UIEdgeInsetsInsetRect(w.frame,w.safeAreaInsets);
+    if (CGRectGetWidth(safe)<300 || CGRectGetHeight(safe)<80) { MCDPanel.hidden=YES; return; }
+    CGPoint pos=MCDHasOrigin?MCDOrigin:CGPointMake(CGRectGetMidX(safe)-150,CGRectGetMinY(safe)+6);
+    pos.x=MAX(CGRectGetMinX(safe),MIN(pos.x,CGRectGetMaxX(safe)-300));
+    pos.y=MAX(CGRectGetMinY(safe),MIN(pos.y,CGRectGetMaxY(safe)-80));
+    MCDPanel.frame=CGRectMake(pos.x,pos.y,300,80);
+    MCDPanel.hidden=NO; // Do not call makeKeyWindow or makeKeyAndVisible.
+}
+static void MCDArm(void) {
+    MCDArmed=YES; MCDFinished=NO; MCDPages=[NSMutableArray array];
+    MCDSetStatus(@"仅公开页面 · 已采集 0/5 页");
+    [MCDPanelTimer invalidate];
+    MCDPanelTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshPanel(); }];
+    [[NSRunLoop mainRunLoop] addTimer:MCDPanelTimer forMode:NSRunLoopCommonModes];
+    MCDRefreshPanel();
 }
 static void MCDLaunchSchedule(void);
 static void MCDLaunch(void) {
@@ -656,14 +646,11 @@ static void MCDLaunch(void) {
     if (MCDPrompt.presentingViewController || MCDPrompt.isBeingPresented) return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
     if (!top) return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 10：全量控件诊断"
-        message:@"临时只读工具，无去广告操作。建议停在首页待加载，选首页采集＋三指测试。弹窗关闭约3秒后，连续三指长按再松开。也可预约20秒后采集其他页面。最多5页，最后分享诊断文件；不记录账户、订单或原始文字。"
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 11：手动诊断"
+        message:@"主动开启临时诊断面板，拖动面板上方文字可移动。停留在首页、设置或其它公开展示页面后，点击采集公开页，最多5页。最后点结束导出并保存JSON；不要采集登录、账户、订单、购物车或付款页。不会记录原始文字、账号、订单或图片。"
         preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"首页采集＋三指测试" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
-        MCDPromptShown=YES; MCDScheduleCapture(w,3,YES);
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"20 秒后采集当前页" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
-        MCDPromptShown=YES; MCDScheduleCapture(w,20,NO);
+    [a addAction:[UIAlertAction actionWithTitle:@"开启手动诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
+        MCDPromptShown=YES; MCDArm();
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"不诊断" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *act){ MCDPromptShown=YES; }]];
     MCDPrompt=a;
@@ -698,13 +685,13 @@ __attribute__((constructor)) static void MCDStart(void) {
             }
             NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDLaunchSchedule(); }];
+                usingBlock:^(__unused NSNotification *note){ MCDLaunchSchedule(); MCDRefreshPanel(); }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ ++MCDGeneration; MCDClearProbe(); }];
+                usingBlock:^(__unused NSNotification *note){ MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; ++MCDGeneration; MCDClearProbe(); }];
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; }];
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; MCDRefreshPanel(); }];
             MCDLaunchSchedule();
         });
     }
