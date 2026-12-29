@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
-typedef enum { MCD_BADGE_NET_NONE, MCD_BADGE_NET_LIBRARY,MCD_BADGE_NET_BAG,MCD_BADGE_NET_DETAIL } MCDBadgeNetKind;
+typedef enum { MCD_BADGE_NET_NONE, MCD_BADGE_NET_LIBRARY,MCD_BADGE_NET_BAG,MCD_BADGE_NET_DETAIL,MCD_BADGE_NET_IDENTITY } MCDBadgeNetKind;
 static inline bool mcd_badge_material_code(const char *s){
     if(!s||strlen(s)!=30||strncmp(s,"BGL_",4))return false;
     for(size_t i=4;i<30;i++)if(!((s[i]>='A'&&s[i]<='Z')||(s[i]>='0'&&s[i]<='9')))return false;
@@ -11,6 +11,7 @@ static inline bool mcd_badge_material_code(const char *s){
 }
 static inline MCDBadgeNetKind mcd_badge_net_route(const char *host,const char *path,const char *method){
     if(!host||!path||!method||strcmp(host,"api.mcd.cn")||strcmp(method,"GET"))return MCD_BADGE_NET_NONE;
+    if(!strcmp(path,"/bff/member/user/portal/v3"))return MCD_BADGE_NET_IDENTITY;
     if(!strcmp(path,"/bff/journey/badge/library"))return MCD_BADGE_NET_LIBRARY;
     if(!strcmp(path,"/bff/journey/badge/bag/v2"))return MCD_BADGE_NET_BAG;
     const char *prefix="/bff/journey/badge/detail/";

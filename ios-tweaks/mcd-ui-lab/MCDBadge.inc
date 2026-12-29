@@ -2,6 +2,10 @@
 // No network requests, screenshot upload, credentials, or badge modification.
 static BOOL MCDBadgeShowcaseEnabled=NO;
 static NSMutableArray<NSDictionary *> *MCDBadgeCache;
+// Owner is a local hash verified from a genuine account/badge response.
+// Never load or render a shared previous-account cache without it.
+static NSString *MCDBadgeCurrentOwner;
+static void MCDRestoreBadgePreview(void);
 enum { MCDBadgeLimit=40, MCDBadgeMaxCacheBytes=8000000 };
 static UIView *MCDBadgePreview;
 static __weak UIScrollView *MCDBadgeScroll;
@@ -14,8 +18,9 @@ static NSUInteger MCDBadgeNetExpected=0;
 static void MCDBadgeNetContinue(void);
 static void MCDBadgeNetCancel(void);
 static NSURL *MCDBadgeCacheURL(void) {
+    if(MCDBadgeCurrentOwner.length!=64||[MCDBadgeCurrentOwner rangeOfString:@"^[a-f0-9]{64}$" options:NSRegularExpressionSearch].location==NSNotFound)return nil;
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    return [base URLByAppendingPathComponent:@"MCDUILab-earned-badges-v1.plist"];
+    return [base URLByAppendingPathComponent:[NSString stringWithFormat:@"MCDUILab-earned-badges-v2-%@.plist",MCDBadgeCurrentOwner]];
 }
 static NSString *MCDBadgeSafeName(id value) {
     if(![value isKindOfClass:NSString.class])return @"";
@@ -23,6 +28,7 @@ static NSString *MCDBadgeSafeName(id value) {
     return name.length>0&&name.length<=40?name:@"";
 }
 static void MCDBadgeUpdateStatus(void) {
+    if(!MCDBadgeCurrentOwner){MCDBadgeFinding=@"等待原生账户确认，暂不展示历史徽章";return;}
     NSUInteger named=0;
     for(NSDictionary *entry in MCDBadgeCache)if([entry[@"name"] length])named++;
     MCDBadgeFinding=MCDBadgeNetCatalog?[NSString stringWithFormat:@"原生接口已确认 %lu 枚，图标本机缓存 %lu 枚",(unsigned long)MCDBadgeNetExpected,(unsigned long)MCDBadgeCache.count]:
@@ -30,8 +36,10 @@ static void MCDBadgeUpdateStatus(void) {
 }
 static void MCDLoadBadgeCache(void) {
     if(MCDBadgeCache)return;
+    NSURL *cache=MCDBadgeCacheURL();
+    if(!cache){MCDBadgeUpdateStatus();return;}
     MCDBadgeCache=[NSMutableArray array];
-    NSData *raw=[NSData dataWithContentsOfURL:MCDBadgeCacheURL()];
+    NSData *raw=[NSData dataWithContentsOfURL:cache];
     if(!raw.length||raw.length>MCDBadgeMaxCacheBytes)return;
     id arr=[NSPropertyListSerialization propertyListWithData:raw options:NSPropertyListImmutable format:nil error:nil];
     if(![arr isKindOfClass:NSArray.class])return;
@@ -306,8 +314,9 @@ static void MCDBadgeRouteObservationStart(void){
 }
 static NSArray *MCDBadgeRouteObservationEvents(void){return [MCDBadgeEvents copy]?:@[];}
 static void MCDBadgeSaveCache(void){
+    NSURL *cache=MCDBadgeCacheURL();if(!cache||!MCDBadgeCache)return;
     NSData *data=[NSPropertyListSerialization dataWithPropertyList:MCDBadgeCache format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    if(data.length&&data.length<MCDBadgeMaxCacheBytes)[data writeToURL:MCDBadgeCacheURL() options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil];
+    if(data.length&&data.length<MCDBadgeMaxCacheBytes)[data writeToURL:cache options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil];
     MCDBadgeUpdateStatus();
 }
 // Harvest the complete, genuine card after the application's own setter
@@ -331,49 +340,31 @@ static NSDictionary *MCDBadgeCardEntry(UIView *card){
     NSData *thumb=MCDBadgeThumb(mainImage.image);if(!thumb)return nil;
     return @{@"png":thumb,@"name":name,@"date":date};
 }
-static BOOL MCDBadgeStoreEntry(NSDictionary *entry,BOOL stableUpdate){
-    if(!entry)return NO;MCDLoadBadgeCache();
-    NSString *name=entry[@"name"],*date=entry[@"date"];NSData *thumb=entry[@"png"];
-    if(!name.length||!date.length||!thumb.length)return NO;
-    if(MCDBadgeNetCatalog){
-        NSDictionary *confirmed=nil;
-        for(NSDictionary *item in MCDBadgeNetCatalog)if([item[@"name"] isEqual:name]){if(confirmed)return NO;confirmed=item;}
-        if(!confirmed)return NO;
-        NSString *material=confirmed[@"material"];
-        for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
-            NSDictionary *old=MCDBadgeCache[i];
-            if([old[@"material"] isEqual:material]){
-                if([old[@"date"] isEqual:date])return NO;
-                NSMutableDictionary *updated=[old mutableCopy];updated[@"date"]=date;MCDBadgeCache[i]=updated;return YES;
-            }
-        }
-        // A real stable native card can also supply the exact confirmed
-        // library item before its independent anonymous image load finishes.
-        if(MCDBadgeCache.count<MCDBadgeLimit){
-            [MCDBadgeCache addObject:@{@"name":name,@"date":date,@"png":thumb,@"material":material,@"icon":confirmed[@"icon"]}];
-            return YES;
-        }
-        return NO;
-    }
-    NSUInteger match=NSNotFound;
-    for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
-        NSDictionary *old=MCDBadgeCache[i];
-        if([old[@"name"] isEqualToString:name]&&[old[@"date"] isEqualToString:date]){match=i;break;}
-    }
-    if(match==NSNotFound)for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
-        NSDictionary *old=MCDBadgeCache[i];
-        if(![old[@"name"] length]&&([old[@"png"] isEqual:thumb]||MCDBadgeSimilar([UIImage imageWithData:old[@"png"]],[UIImage imageWithData:thumb]))){match=i;break;}
-    }
-    if(match!=NSNotFound){
-        NSDictionary *old=MCDBadgeCache[match];
-        if(![old[@"name"] length]||(stableUpdate&&![old[@"png"] isEqual:thumb])){MCDBadgeCache[match]=entry;return YES;}
-    }else if(MCDBadgeCache.count<MCDBadgeLimit){[MCDBadgeCache addObject:entry];return YES;}
-    return NO;
+static BOOL MCDBadgeStoreEntry(NSDictionary *entry,__unused BOOL stableUpdate){
+    // Only the current account's jointly verified API catalog may admit
+    // a native image. Do not use card label dates (possibly stale across
+    // account transitions); dates come from current-epoch detail responses.
+    if(!entry||!MCDBadgeCurrentOwner||!MCDBadgeNetCatalog)return NO;
+    MCDLoadBadgeCache();
+    NSString *name=entry[@"name"];NSData *thumb=entry[@"png"];
+    if(!name.length||!thumb.length)return NO;
+    NSDictionary *confirmed=nil;
+    for(NSDictionary *item in MCDBadgeNetCatalog)if([item[@"name"] isEqual:name]){if(confirmed)return NO;confirmed=item;}
+    if(!confirmed)return NO;
+    NSString *material=confirmed[@"material"];
+    for(NSDictionary *old in MCDBadgeCache)if([old[@"material"] isEqual:material])return NO;
+    if(MCDBadgeCache.count>=MCDBadgeLimit)return NO;
+    NSDictionary *detail=MCDBadgeNetDetails[material];
+    NSString *date=[detail[@"name"] isEqual:name]?detail[@"date"]?:@"":@"";
+    [MCDBadgeCache addObject:@{@"name":name,@"date":date,@"png":thumb,@"material":material,@"icon":confirmed[@"icon"]}];
+    return YES;
 }
+
 static char MCDBadgeInfoAssignmentKey;
 @interface MCDLab25BadgeSample : NSObject
 @property(nonatomic,strong) NSDictionary *previous;
 @property(nonatomic) CFAbsoluteTime previousTime;
+@property(nonatomic) unsigned ticket;
 @end
 @implementation MCDLab25BadgeSample
 @end
@@ -381,7 +372,7 @@ static char MCDBadgeInfoAssignmentKey;
 // sampling share the same stability gate. Two samples must be separated
 // in time; a single intermediate/reused frame can never enter the cache.
 static BOOL MCDBadgeSampleCard(UIView *card,MCDLab25BadgeSample *sample){
-    if(!card||!sample)return NO;
+    if(!card||!sample||!MCDBadgeCurrentOwner||sample.ticket!=atomic_load(&MCDBadgeNetEpoch))return NO;
     NSDictionary *entry=MCDBadgeCardEntry(card);
     CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
     if(!entry){sample.previous=nil;sample.previousTime=now;return NO;}
@@ -394,10 +385,7 @@ static BOOL MCDBadgeSampleCard(UIView *card,MCDLab25BadgeSample *sample){
 static BOOL MCDBadgeCacheCard(UIView *card){
     if(object_getClass(card)!=NSClassFromString(@"MCDBadgeLibraryInfoView"))return NO;
     MCDLab25BadgeSample *sample=objc_getAssociatedObject(card,&MCDBadgeInfoAssignmentKey);
-    if(!sample){
-        sample=[MCDLab25BadgeSample new];
-        objc_setAssociatedObject(card,&MCDBadgeInfoAssignmentKey,sample,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    if(!sample||sample.ticket!=atomic_load(&MCDBadgeNetEpoch))return NO;
     return MCDBadgeSampleCard(card,sample);
 }
 static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,BOOL *changed){
@@ -431,16 +419,16 @@ static void MCDBadgeInfoSetter(id receiver,SEL cmd,id model){
     if(![NSThread isMainThread]||object_getClass(receiver)!=NSClassFromString(@"MCDBadgeLibraryInfoView"))return;
     // Invalidate scheduled work even when the next assignment is nil or disabled.
     objc_setAssociatedObject(receiver,&MCDBadgeInfoAssignmentKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if(!MCDBadgeShowcaseEnabled||MCDArmed||object_getClass(model)!=NSClassFromString(@"MCDBadgeInfo"))return;
+    if(!MCDBadgeShowcaseEnabled||!MCDBadgeCurrentOwner||MCDArmed||object_getClass(model)!=NSClassFromString(@"MCDBadgeInfo"))return;
     // The actual model was assigned by the app. Sample only while that
     // exact assignment remains current; never retain or resurrect a card.
-    MCDLab25BadgeSample *generation=[MCDLab25BadgeSample new];
+    MCDLab25BadgeSample *generation=[MCDLab25BadgeSample new];generation.ticket=atomic_load(&MCDBadgeNetEpoch);
     objc_setAssociatedObject(receiver,&MCDBadgeInfoAssignmentKey,generation,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakCard=receiver;
     for(NSNumber *delay in @[@180,@650,@1500,@2800,@4000]){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay.longLongValue*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             UIView *card=weakCard;
-            if(!card||!MCDBadgeShowcaseEnabled||MCDArmed||
+            if(!card||!MCDBadgeShowcaseEnabled||!MCDBadgeCurrentOwner||MCDArmed||generation.ticket!=atomic_load(&MCDBadgeNetEpoch)||
                UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
                objc_getAssociatedObject(card,&MCDBadgeInfoAssignmentKey)!=generation)return;
             if(MCDBadgeSampleCard(card,generation))MCDBadgeSaveCache();
@@ -518,7 +506,7 @@ static BOOL MCDBadgeSimilar(UIImage *a,UIImage *b){
 @implementation MCDBadgeTapTarget
 - (void)openBadge:(UIButton *)sender {
     UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
-    if(!top||!MCDIsMine(top)||MCDSensitiveController(top)||!MCDInside(sender,MCDBadgePreview)||!MCDLive(sender,w)||
+    if(!MCDBadgeCurrentOwner||!top||!MCDIsMine(top)||MCDSensitiveController(top)||!MCDInside(sender,MCDBadgePreview)||!MCDLive(sender,w)||
        !MCDInside(MCDBadgePreview,top.viewIfLoaded)||sender.tag<0||(NSUInteger)sender.tag>=MCDBadgeDisplayed.count)return;
     MCDBadgeLocalDetail *detail=[MCDBadgeLocalDetail new];detail.entry=MCDBadgeDisplayed[(NSUInteger)sender.tag];
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:detail];
@@ -544,7 +532,7 @@ static BOOL MCDBadgeInteractionActive(UIWindow *w) {
 }
 static void MCDRenderBadgePreview(NSDictionary<NSNumber *,UIView *> *targets) {
     UIView *badge=targets[@0],*prize=targets[@1],*wallet=targets[@2];
-    if(!MCDBadgeShowcaseEnabled||!badge||badge.hidden||!prize.hidden||!wallet.hidden||badge.superview!=prize.superview||badge.superview!=wallet.superview){
+    if(!MCDBadgeShowcaseEnabled||!MCDBadgeCurrentOwner||!badge||badge.hidden||!prize.hidden||!wallet.hidden||badge.superview!=prize.superview||badge.superview!=wallet.superview){
         MCDRestoreBadgePreview();return;
     }
     MCDLoadBadgeCache(); UIImage *current=nil;

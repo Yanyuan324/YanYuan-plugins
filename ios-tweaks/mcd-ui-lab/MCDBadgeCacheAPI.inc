@@ -5,10 +5,10 @@
 static NSArray<NSDictionary *> *MCDBadgeAPIList;
 static NSDictionary<NSString *,NSString *> *MCDBadgeAPIBag;
 static NSString *MCDBadgeAPIOwner;
-static NSString *const MCDBadgeOwnerKey=@"com.yanyuan.mcd-ui.badges.ownerhash.v1";
 static unsigned MCDBadgeAPIStateEpoch;
 static NSUInteger MCDBadgeAPIGeneration;
 static NSMutableArray<NSDictionary *> *MCDBadgeAPIQueue;
+static NSMutableDictionary<NSString *,NSNumber *> *MCDBadgeAPIAttempts;
 static NSURLSession *MCDBadgeImageSession;
 static BOOL MCDBadgeAPIAllowed(void){
     return MCDBadgeShowcaseEnabled&&MCDBadgeNetEnabled()&&!MCDArmed&&
@@ -28,6 +28,8 @@ static BOOL MCDBadgePngShape(NSData *data){
 @property(nonatomic,strong) NSDictionary *item;
 @property(nonatomic,strong) NSMutableData *bytes;
 @property(nonatomic) NSUInteger generation;
+@property(nonatomic) unsigned ticket;
+@property(nonatomic,copy) NSString *owner;
 @property(nonatomic) BOOL refused;
 @end
 @implementation MCDLab26BadgeImageLoader
@@ -49,10 +51,10 @@ static BOOL MCDBadgePngShape(NSData *data){
 }
 - (void)URLSession:(NSURLSession *)session task:(__unused NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     NSData *validated=!error&&!self.refused&&MCDBadgePngShape(self.bytes)?[self.bytes copy]:nil;
-    NSDictionary *item=self.item;NSUInteger g=self.generation;
+    NSDictionary *item=self.item;NSUInteger g=self.generation;unsigned ticket=self.ticket;NSString *owner=self.owner;
     [session finishTasksAndInvalidate];
     dispatch_async(dispatch_get_main_queue(),^{
-        if(g!=MCDBadgeAPIGeneration||MCDBadgeImageSession!=session)return;
+        if(g!=MCDBadgeAPIGeneration||MCDBadgeImageSession!=session||ticket!=atomic_load(&MCDBadgeNetEpoch)||![owner isEqual:MCDBadgeCurrentOwner])return;
         MCDBadgeImageSession=nil;
         if(validated&&MCDBadgeNetEnabled()&&MCDBadgeShowcaseEnabled&&!MCDArmed&&
            UIApplication.sharedApplication.applicationState!=UIApplicationStateActive){
@@ -79,6 +81,8 @@ static BOOL MCDBadgePngShape(NSData *data){
                 }
             }
         }
+        if(!validated&&MCDBadgeAPIAllowed()&&[MCDBadgeAPIAttempts[item[@"material"]] unsignedIntegerValue]<2)
+            [MCDBadgeAPIQueue addObject:item];
         MCDBadgeNetContinue();
     });
 }
@@ -86,22 +90,45 @@ static BOOL MCDBadgePngShape(NSData *data){
 static void MCDBadgeNetCancel(void){
     ++MCDBadgeAPIGeneration;[MCDBadgeImageSession invalidateAndCancel];MCDBadgeImageSession=nil;MCDBadgeAPIQueue=nil;
 }
-static void MCDBadgeNetDeactivate(void){
-    MCDBadgeNetSetEnabled(NO);MCDBadgeNetCancel();MCDBadgeAPIStateEpoch=0;
+static void MCDBadgeForgetOwner(void){
+    MCDBadgeNetCancel();MCDBadgeNetBumpEpoch();MCDBadgeAPIStateEpoch=atomic_load(&MCDBadgeNetEpoch);
+    MCDBadgeCurrentOwner=nil;MCDBadgeCache=nil;MCDRestoreBadgePreview();
     MCDBadgeNetCatalog=nil;MCDBadgeNetExpected=0;MCDBadgeAPIList=nil;MCDBadgeAPIBag=nil;MCDBadgeAPIOwner=nil;
-    [MCDBadgeNetDetails removeAllObjects];
+    MCDBadgeAPIAttempts=nil;[MCDBadgeNetDetails removeAllObjects];MCDBadgeUpdateStatus();
+}
+static void MCDBadgeNetDeactivate(void){
+    MCDBadgeNetSetEnabled(NO);MCDBadgeForgetOwner();
+}
+static BOOL MCDBadgeAPIKnownScene(UIViewController *top){
+    if(!top||MCDSensitiveController(top))return NO;
+    if(object_getClass(top)==NSClassFromString(@"MCDBadgeViewController")||
+       object_getClass(top)==NSClassFromString(@"MCDBadgeDetailViewController"))return YES;
+    UITabBarController *tabs=MCDTabs(top);UIViewController *selected=tabs.selectedViewController;
+    if(!MCDIsMine(top)||!selected)return NO;
+    if([selected isKindOfClass:UINavigationController.class]){
+        UINavigationController *nav=(UINavigationController *)selected;
+        return nav.topViewController==top&&nav.viewControllers.firstObject==top;
+    }
+    return selected==top;
+}
+static void MCDBadgeConfirmOwner(NSString *owner){
+    if(!owner.length)return;
+    if(MCDBadgeCurrentOwner&&![MCDBadgeCurrentOwner isEqual:owner])MCDBadgeForgetOwner();
+    if(!MCDBadgeCurrentOwner){MCDBadgeCurrentOwner=[owner copy];MCDBadgeCache=nil;MCDLoadBadgeCache();MCDBadgeUpdateStatus();}
 }
 static void MCDBadgeNetContinue(void){
-    if(!MCDBadgeAPIAllowed()||MCDBadgeImageSession||!MCDBadgeAPIQueue.count)return;
+    if(!MCDBadgeAPIAllowed()||!MCDBadgeCurrentOwner||![MCDBadgeCurrentOwner isEqual:MCDBadgeAPIOwner]||
+       MCDBadgeImageSession||!MCDBadgeAPIQueue.count)return;
     UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
-    if(!top||MCDSensitiveController(top)||(!MCDIsMine(top)&&
-       object_getClass(top)!=NSClassFromString(@"MCDBadgeViewController")&&
-       object_getClass(top)!=NSClassFromString(@"MCDBadgeDetailViewController")))return;
+    if(!MCDBadgeAPIKnownScene(top))return;
     NSDictionary *item=MCDBadgeAPIQueue.firstObject;[MCDBadgeAPIQueue removeObjectAtIndex:0];
     NSURL *url=MCDBadgeNetIconURL(item[@"icon"]);
     if(!url)return;
     MCDLab26BadgeImageLoader *loader=[MCDLab26BadgeImageLoader new];
-    loader.url=url;loader.item=item;loader.generation=MCDBadgeAPIGeneration;loader.bytes=[NSMutableData data];
+    loader.url=url;loader.item=item;loader.generation=MCDBadgeAPIGeneration;loader.ticket=atomic_load(&MCDBadgeNetEpoch);
+    loader.owner=MCDBadgeCurrentOwner;loader.bytes=[NSMutableData data];
+    NSString *material=item[@"material"];
+    MCDBadgeAPIAttempts[material]=@([MCDBadgeAPIAttempts[material] unsignedIntegerValue]+1);
     NSURLSessionConfiguration *c=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     c.HTTPCookieStorage=nil;c.HTTPShouldSetCookies=NO;c.URLCredentialStorage=nil;
     c.URLCache=nil;c.HTTPAdditionalHeaders=@{};c.timeoutIntervalForRequest=10;c.timeoutIntervalForResource=20;
@@ -111,16 +138,27 @@ static void MCDBadgeNetContinue(void){
     [[MCDBadgeImageSession dataTaskWithRequest:request] resume];
 }
 static void MCDBadgeApplyAPI(void){
-    if(!MCDBadgeAPIAllowed()||!MCDBadgeAPIList||!MCDBadgeAPIBag||!MCDBadgeAPIOwner||
-       MCDBadgeAPIList.count!=MCDBadgeAPIBag.count)return;
+    if(!MCDBadgeAPIAllowed()||!MCDBadgeAPIList||!MCDBadgeAPIBag||!MCDBadgeCurrentOwner||
+       ![MCDBadgeCurrentOwner isEqual:MCDBadgeAPIOwner]||MCDBadgeAPIList.count!=MCDBadgeAPIBag.count)return;
     for(NSDictionary *item in MCDBadgeAPIList)
         if(![MCDBadgeAPIBag[item[@"material"]] isEqual:item[@"name"]])return;
     MCDLoadBadgeCache();
-    NSString *oldOwner=[NSUserDefaults.standardUserDefaults stringForKey:MCDBadgeOwnerKey];
-    BOOL sameOwner=[oldOwner isEqual:MCDBadgeAPIOwner];
-    if(sameOwner&&[MCDBadgeNetCatalog isEqual:MCDBadgeAPIList])return;
-    MCDBadgeNetCancel();
-    NSArray *old=sameOwner?[MCDBadgeCache copy]:@[];
+    if([MCDBadgeNetCatalog isEqual:MCDBadgeAPIList]){
+        // A later genuine response may retry still missing images once.
+        // Never loop on a failing URL: at most three attempts per snapshot.
+        if(!MCDBadgeImageSession&&!MCDBadgeAPIQueue.count){
+            MCDBadgeAPIQueue=[NSMutableArray array];
+            for(NSDictionary *item in MCDBadgeNetCatalog){
+                NSString *material=item[@"material"];BOOL found=NO;
+                for(NSDictionary *e in MCDBadgeCache)if([e[@"material"] isEqual:material]){found=YES;break;}
+                if(!found&&[MCDBadgeAPIAttempts[material] unsignedIntegerValue]<3)[MCDBadgeAPIQueue addObject:item];
+            }
+            MCDBadgeNetContinue();
+        }
+        return;
+    }
+    MCDBadgeNetCancel();MCDBadgeAPIAttempts=[NSMutableDictionary dictionary];
+    NSArray *old=[MCDBadgeCache copy];
     MCDBadgeNetCatalog=[MCDBadgeAPIList copy];MCDBadgeNetExpected=MCDBadgeNetCatalog.count;
     [MCDBadgeCache removeAllObjects];MCDBadgeAPIQueue=[NSMutableArray array];
     for(NSDictionary *item in MCDBadgeNetCatalog){
@@ -133,7 +171,6 @@ static void MCDBadgeApplyAPI(void){
             [MCDBadgeCache addObject:entry];
         }else [MCDBadgeAPIQueue addObject:item];
     }
-    [NSUserDefaults.standardUserDefaults setObject:MCDBadgeAPIOwner forKey:MCDBadgeOwnerKey];
     MCDBadgeSaveCache();MCDBadgeNetContinue();
 }
 static void MCDBadgeNetReceive(NSDictionary *clean,unsigned ticket){
@@ -142,28 +179,30 @@ static void MCDBadgeNetReceive(NSDictionary *clean,unsigned ticket){
         MCDBadgeNetCancel();MCDBadgeAPIStateEpoch=ticket;MCDBadgeAPIList=nil;MCDBadgeAPIBag=nil;MCDBadgeAPIOwner=nil;
         MCDBadgeNetCatalog=nil;MCDBadgeNetExpected=0;MCDBadgeNetDetails=[NSMutableDictionary dictionary];
     }
+    NSString *identity=clean[@"identity"];
+    if(identity){
+        MCDBadgeConfirmOwner(identity);
+        return;
+    }
+    if(clean[@"identityAbsent"]){if(MCDBadgeCurrentOwner)MCDBadgeForgetOwner();return;}
     if(clean[@"library"])MCDBadgeAPIList=clean[@"library"];
     if(clean[@"bag"]){
         NSString *owner=clean[@"owner"];
-        // An account change replaces local badge ownership. Never carry
-        // dates / thumbnails from a different confirmed private account.
-        NSString *stored=[NSUserDefaults.standardUserDefaults stringForKey:MCDBadgeOwnerKey];
-        if((MCDBadgeAPIOwner&&![MCDBadgeAPIOwner isEqual:owner])||(stored&&![stored isEqual:owner])){
-            MCDBadgeNetCancel();if(MCDBadgeAPIOwner)MCDBadgeAPIList=nil;
-            MCDBadgeNetCatalog=nil;MCDBadgeNetExpected=0;
-            [MCDBadgeNetDetails removeAllObjects];MCDLoadBadgeCache();[MCDBadgeCache removeAllObjects];MCDBadgeSaveCache();
-        }
+        // A bag that disagrees with the verified portal identity could be
+        // a delayed response. Hide immediately, invalidate requests, and
+        // wait for fresh account confirmation rather than switching back.
+        if(MCDBadgeCurrentOwner&&![MCDBadgeCurrentOwner isEqual:owner]){MCDBadgeForgetOwner();return;}
+        MCDBadgeConfirmOwner(owner);
         MCDBadgeAPIBag=clean[@"bag"];MCDBadgeAPIOwner=owner;
     }
     NSDictionary *detail=clean[@"detail"];
-    if(detail&&(MCDBadgeNetDetails.count<MCDBadgeLimit||MCDBadgeNetDetails[detail[@"material"]])){
-        NSString *material=detail[@"material"];
-        MCDBadgeNetDetails[material]=detail;
+    if(detail&&MCDBadgeCurrentOwner&&[MCDBadgeAPIOwner isEqual:MCDBadgeCurrentOwner]&&
+       [MCDBadgeAPIBag[detail[@"material"]] isEqual:detail[@"name"]]&&
+       (MCDBadgeNetDetails.count<MCDBadgeLimit||MCDBadgeNetDetails[detail[@"material"]])){
+        NSString *material=detail[@"material"];MCDBadgeNetDetails[material]=detail;
         for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
             NSDictionary *old=MCDBadgeCache[i];
-            if([old[@"material"] isEqual:material]&&[old[@"name"] isEqual:detail[@"name"]]&&
-               [MCDBadgeAPIBag[material] isEqual:detail[@"name"]]&&
-               [[NSUserDefaults.standardUserDefaults stringForKey:MCDBadgeOwnerKey] isEqual:MCDBadgeAPIOwner]){
+            if([old[@"material"] isEqual:material]&&[old[@"name"] isEqual:detail[@"name"]]){
                 NSMutableDictionary *entry=[old mutableCopy];entry[@"date"]=detail[@"date"];MCDBadgeCache[i]=entry;MCDBadgeSaveCache();break;
             }
         }

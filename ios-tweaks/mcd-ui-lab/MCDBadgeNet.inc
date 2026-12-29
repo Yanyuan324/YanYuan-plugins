@@ -7,10 +7,11 @@
 static atomic_bool MCDBadgeNetOn=false;
 static atomic_uint MCDBadgeNetEpoch=1;
 static const NSUInteger MCDBadgeNetMaxBody=256*1024;
+static unsigned MCDBadgeNetBumpEpoch(void){return atomic_fetch_add(&MCDBadgeNetEpoch,1)+1;}
 static BOOL MCDBadgeNetEnabled(void){return atomic_load(&MCDBadgeNetOn);}
 static void MCDBadgeNetSetEnabled(BOOL on){
     bool before=atomic_exchange(&MCDBadgeNetOn,(bool)on);
-    if(before!=(bool)on)atomic_fetch_add(&MCDBadgeNetEpoch,1);
+    if(before!=(bool)on)MCDBadgeNetBumpEpoch();
 }
 static NSURLComponents *MCDBadgeNetURLParts(NSURL *url){
     if(!url)return nil;
@@ -53,6 +54,15 @@ static NSDictionary *MCDBadgeNetExtract(NSData *bytes,MCDBadgeNetKind kind,NSStr
     if(![obj isKindOfClass:NSDictionary.class]||!MCDBadgeNetTrue(obj[@"success"])||
        ![obj[@"code"] isKindOfClass:NSNumber.class]||[obj[@"code"] integerValue]!=200)return nil;
     id data=obj[@"data"];if(![data isKindOfClass:NSDictionary.class])return nil;
+    if(kind==MCD_BADGE_NET_IDENTITY){
+        // This exact field was verified equal to the badge bag userId in
+        // both genuine portal responses. Hash locally; do not inspect or
+        // retain any other account profile field.
+        id portal=data[@"portalUserInfo"];
+        if(![portal isKindOfClass:NSDictionary.class])return nil;
+        NSString *owner=MCDBadgeNetOwnerHash(portal[@"meddyId"]);
+        return owner?@{@"identity":owner}:@{@"identityAbsent":@YES};
+    }
     if(kind==MCD_BADGE_NET_LIBRARY){
         id list=data[@"badgeInfoList"],total=data[@"totalBadgeCount"],earned=data[@"activatedBadgeCount"];
         if(![list isKindOfClass:NSArray.class]||[list count]>100||![total isKindOfClass:NSNumber.class]||
@@ -113,12 +123,16 @@ static void MCDBadgeNetObserveResponse(NSURL *url,NSString *method,NSData *bytes
 @end
 @implementation MCDLab26BadgeBody
 @end
-static char MCDBadgeNetBodyKey;
+static char MCDBadgeNetBodyKey,MCDBadgeNetTaskTicketKey;
+static void MCDBadgeNetAttachTaskTicket(NSURLSessionTask *task,unsigned ticket){
+    if(task&&ticket)objc_setAssociatedObject(task,&MCDBadgeNetTaskTicketKey,@(ticket),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void MCDBadgeNetObserveChunk(NSURLSessionTask *task,NSData *data){
     if(!task||!data.length)return;
     MCDLab26BadgeBody *state=objc_getAssociatedObject(task,&MCDBadgeNetBodyKey);
     if(!state){
-        unsigned t=MCDBadgeNetTicket(task.originalRequest.URL,task.originalRequest.HTTPMethod);
+        unsigned t=[objc_getAssociatedObject(task,&MCDBadgeNetTaskTicketKey) unsignedIntValue];
+        if(t!=atomic_load(&MCDBadgeNetEpoch)||!MCDBadgeNetEnabled())return;
         if(!t||![task.response isKindOfClass:NSHTTPURLResponse.class]||((NSHTTPURLResponse *)task.response).statusCode!=200||
            ![task.originalRequest.URL isEqual:task.response.URL])return;
         state=[MCDLab26BadgeBody new];state.ticket=t;state.data=[NSMutableData data];
@@ -132,6 +146,7 @@ static void MCDBadgeNetObserveChunk(NSURLSessionTask *task,NSData *data){
 }
 static void MCDBadgeNetObserveDone(NSURLSessionTask *task,NSError *error){
     MCDLab26BadgeBody *state=objc_getAssociatedObject(task,&MCDBadgeNetBodyKey);
+    objc_setAssociatedObject(task,&MCDBadgeNetTaskTicketKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(!state)return;
     objc_setAssociatedObject(task,&MCDBadgeNetBodyKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(!state.bypass)MCDBadgeNetObserveResponse(task.originalRequest.URL,task.originalRequest.HTTPMethod,state.data,task.response,error,state.ticket);
