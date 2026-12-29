@@ -1051,6 +1051,18 @@ static NSUInteger MCDMyRawListKind(UITableViewCell *cell) {
     }
     return kind;
 }
+// Only used for paths already identified by the full coupon geometry:
+// a collapsed row no longer has its original 140pt height.
+static BOOL MCDMyRawMatches(UITableViewCell *cell,NSUInteger expected) {
+    if(expected!=17)return MCDMyRawListKind(cell)==expected;
+    if(!MCDCouponHasLabels(cell))return NO;
+    NSUInteger carousel=0,more=0;
+    for(UIView *v in cell.contentView.subviews){
+        if([v isKindOfClass:UICollectionView.class])carousel++;
+        else if([v isKindOfClass:UIButton.class]&&MCDHasTap(v))more++;
+    }
+    return carousel==1&&more==1;
+}
 static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
     if(!table || table.numberOfSections>40)return nil;
     NSMutableArray *counts=[NSMutableArray array];
@@ -1094,7 +1106,7 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
 }
 - (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
     NSNumber *expected=self.mapping[path];
-    if(expected && MCDMyRawListKind(cell)!=expected.unsignedIntegerValue)self.invalid=YES;
+    if(expected && !MCDMyRawMatches(cell,expected.unsignedIntegerValue))self.invalid=YES;
     if([self.original respondsToSelector:_cmd])[self.original tableView:table willDisplayCell:cell forRowAtIndexPath:path];
 }
 @end
@@ -1119,7 +1131,7 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
         NSUInteger kind=MCDMyCouponShape(w,cell)?17:MCDMyListKind(w,cell);
         if(kind==NSNotFound && MCDMyDelegate && [MCDMyDelegate validFor:tables[0]]) {
             NSIndexPath *path=[tables[0] indexPathForCell:cell];NSNumber *expected=path?MCDMyDelegate.mapping[path]:nil;
-            if(expected&&[MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawListKind(cell)==expected.unsignedIntegerValue)kind=expected.unsignedIntegerValue;
+            if(expected&&[MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawMatches(cell,expected.unsignedIntegerValue))kind=expected.unsignedIntegerValue;
         }
         if(kind!=NSNotFound) MCDMyAdd(targets,ambiguous,kind,cell.contentView);
         else MCDMyCards(w,cell,targets,ambiguous);

@@ -3,6 +3,7 @@
 // background; no screenshots, network rules, or changes to ordering actions.
 static BOOL MCDSkinEnabled=NO,MCDSkinCapturePending=NO;
 static NSString *MCDSkinFinding=@"无网默认首页保存后可启用";
+static CFAbsoluteTime MCDSkinNextSaveAttempt=0;
 static NSArray *MCDSkinImages;
 static NSMapTable<UIImageView *,id> *MCDSkinOriginals,*MCDSkinReplacements;
 static NSURL *MCDSkinURL(void){
@@ -86,8 +87,11 @@ static void MCDApplySkin(UIWindow *w,UIViewController *top){
         MCDRestoreSkin();
         if(!offlineCandidate){MCDSkinFinding=@"等待离线四项底栏的默认首页";return;}
         if(!targets){MCDSkinFinding=@"已识别四项首页，未匹配到默认皮肤的图像控件";return;}
-        MCDSkinCapturePending=NO;
+        CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
+        if(now<MCDSkinNextSaveAttempt)return;
+        MCDSkinNextSaveAttempt=now+3.0;
         if(MCDSaveCurrentSkin(targets)){
+            MCDSkinCapturePending=NO;MCDSkinNextSaveAttempt=0;
             MCDSkinEnabled=YES;MCDSkinFinding=@"已保存当前首页图像，联网后可使用";MCDSavePreferences();
             UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"默认首页皮肤已保存" message:@"恢复联网后将使用刚刚保存的图像。"
                 preferredStyle:UIAlertControllerStyleAlert];
@@ -98,7 +102,7 @@ static void MCDApplySkin(UIWindow *w,UIViewController *top){
             });
             return;
         }
-        MCDSkinFinding=@"已找到控件，但图像保存失败，请重试";MCDSavePreferences();return;
+        MCDSkinFinding=@"已找到控件，等待图像加载后自动重试保存";return;
     }
     if(!targets){MCDRestoreSkin();if(MCDSkinEnabled)MCDSkinFinding=@"未匹配到当前首页皮肤控件";return;}
     if(!MCDSkinEnabled)return;MCDLoadSkin();if(MCDSkinImages.count!=3){MCDSkinFinding=@"尚未保存默认图片，请先执行离线采集";return;}

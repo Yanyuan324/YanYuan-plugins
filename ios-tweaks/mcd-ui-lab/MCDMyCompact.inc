@@ -87,16 +87,37 @@ static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyFullMapping(UIWindow *w,UITa
     }
     return result;
 }
+// Coupon row can be positively identified independently of the 12-item list.
+static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyVisibleMapping(UIWindow *w,UITableView *table) {
+    NSMutableDictionary *map=[MCDMyFullMapping(w,table) mutableCopy]?:[NSMutableDictionary dictionary];
+    NSIndexPath *coupon=nil;BOOL ambiguous=NO;
+    for(UITableViewCell *cell in table.visibleCells)if(MCDMyCouponShape(w,cell)){
+        NSIndexPath *path=[table indexPathForCell:cell];if(!path)continue;
+        if(coupon&&!([coupon isEqual:path])){ambiguous=YES;break;}coupon=path;
+    }
+    if(coupon&&!ambiguous&&!map[coupon])map[coupon]=@17;
+    return map.count?map:nil;
+}
+static BOOL MCDMyExtendMapping(MCDLab14MyDelegate *proxy,NSDictionary<NSIndexPath *,NSNumber *> *observed){
+    NSMutableDictionary *merged=[proxy.mapping mutableCopy];
+    for(NSIndexPath *path in observed){
+        NSNumber *kind=observed[path];
+        if(merged[path]&&![merged[path] isEqual:kind])return NO;
+        for(NSIndexPath *old in merged)if([merged[old] isEqual:kind]&&![old isEqual:path])return NO;
+        merged[path]=kind;
+    }
+    proxy.mapping=merged;return YES;
+}
 static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *table) {
     NSUInteger first=[MCDMyEnabled indexGreaterThanOrEqualToIndex:5];
-    if(first==NSNotFound||first>16){MCDStopMyCollapse();MCDMyLayoutFinding=@"未选择需收起的列表项";return;}
+    if(first==NSNotFound||first>17){MCDStopMyCollapse();MCDMyLayoutFinding=@"未选择需收起的列表项";return;}
     if(MCDMyDelegate&&(![MCDMyDelegate validFor:table]||MCDMyDelegate.tabs!=MCDTabs(top)))MCDStopMyCollapse();
     if(!MCDFlushHeightRestore(table)){MCDMyLayoutFinding=@"等待恢复原行高";return;}
     if(!MCDMyDelegate){
         if(!MCDCanRelayout(table)){MCDMyLayoutFinding=@"等待列表停止滚动";return;}
-        NSDictionary *mapping=MCDMyFullMapping(w,table);id<UITableViewDelegate> original=table.delegate;
+        NSDictionary *mapping=MCDMyVisibleMapping(w,table);id<UITableViewDelegate> original=table.delegate;
         if(!mapping||!original||!table.dataSource||object_getClass(table)!=UITableView.class){
-            MCDMyLayoutFinding=@"滚至我的页底部，核对12项原生列表";return;
+            MCDMyLayoutFinding=@"等待识别顶部优惠行或完整12项原生列表";return;
         }
         MCDLab14MyDelegate *proxy=[MCDLab14MyDelegate new];
         proxy.original=original;proxy.source=table.dataSource;proxy.table=table;proxy.tabs=MCDTabs(top);
@@ -107,9 +128,11 @@ static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *t
         MCDMyDelegate=proxy;table.delegate=proxy;
     }
     MCDLab14MyDelegate *proxy=MCDMyDelegate;
+    NSDictionary *observed=MCDMyVisibleMapping(w,table);
+    if(observed&&!MCDMyExtendMapping(proxy,observed)){MCDStopMyCollapse();MCDMyLayoutFinding=@"列表位置改变，已恢复高度";return;}
     for(UITableViewCell *cell in table.visibleCells){
         NSIndexPath *p=[table indexPathForCell:cell];NSNumber *expected=p?proxy.mapping[p]:nil;
-        if(expected&&MCDMyRawListKind(cell)!=expected.unsignedIntegerValue){proxy.invalid=YES;break;}
+        if(expected&&!MCDMyRawMatches(cell,expected.unsignedIntegerValue)){proxy.invalid=YES;break;}
     }
     if(proxy.invalid){MCDStopMyCollapse();MCDMyLayoutFinding=@"列表结构改变，已恢复高度";return;}
     NSMutableSet *target=[NSMutableSet set];

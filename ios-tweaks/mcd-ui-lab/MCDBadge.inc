@@ -1,25 +1,43 @@
 // A local, opt-in showcase of real, previously seen earned badge images.
 // No network requests, screenshot upload, credentials, or badge modification.
 static BOOL MCDBadgeShowcaseEnabled=NO;
-static NSMutableArray<NSData *> *MCDBadgeCache;
+static NSMutableArray<NSDictionary *> *MCDBadgeCache;
+enum { MCDBadgeLimit=40, MCDBadgeMaxCacheBytes=8000000 };
 static NSHashTable<UIImage *> *MCDBadgeSeen;
 static UIView *MCDBadgePreview;
 static __weak UIView *MCDBadgeAnchor;
-static NSArray<NSData *> *MCDBadgeDisplayed;
+static NSArray<NSDictionary *> *MCDBadgeDisplayed;
 static NSString *MCDBadgeFinding=@"开启后浏览我的徽章以填充展柜";
 static NSURL *MCDBadgeCacheURL(void) {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     return [base URLByAppendingPathComponent:@"MCDUILab-earned-badges-v1.plist"];
 }
+static NSString *MCDBadgeSafeName(id value) {
+    if(![value isKindOfClass:NSString.class])return @"";
+    NSString *name=[value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return name.length>0&&name.length<=40?name:@"";
+}
+static void MCDBadgeUpdateStatus(void) {
+    NSUInteger named=0;
+    for(NSDictionary *entry in MCDBadgeCache)if([entry[@"name"] length])named++;
+    MCDBadgeFinding=[NSString stringWithFormat:@"本机缓存 %lu 枚，已采集名称 %lu 枚",(unsigned long)MCDBadgeCache.count,(unsigned long)named];
+}
 static void MCDLoadBadgeCache(void) {
     if(MCDBadgeCache)return;
     MCDBadgeCache=[NSMutableArray array];MCDBadgeSeen=[NSHashTable weakObjectsHashTable];
     NSData *raw=[NSData dataWithContentsOfURL:MCDBadgeCacheURL()];
-    if(!raw.length||raw.length>1500000)return;
+    if(!raw.length||raw.length>MCDBadgeMaxCacheBytes)return;
     id arr=[NSPropertyListSerialization propertyListWithData:raw options:NSPropertyListImmutable format:nil error:nil];
     if(![arr isKindOfClass:NSArray.class])return;
-    for(id x in arr)if([x isKindOfClass:NSData.class]&&[x length]>0&&[x length]<180000&&MCDBadgeCache.count<8&&[UIImage imageWithData:x])
-        [MCDBadgeCache addObject:x];
+    for(id x in arr){
+        if(MCDBadgeCache.count>=MCDBadgeLimit)break;
+        NSData *png=[x isKindOfClass:NSData.class]?x:([x isKindOfClass:NSDictionary.class]?x[@"png"]:nil);
+        if(![png isKindOfClass:NSData.class]||!png.length||png.length>180000||![UIImage imageWithData:png])continue;
+        NSString *name=[x isKindOfClass:NSDictionary.class]?MCDBadgeSafeName(x[@"name"]):@"";
+        NSString *date=[x isKindOfClass:NSDictionary.class]?MCDBadgeSafeName(x[@"date"]):@"";
+        [MCDBadgeCache addObject:@{@"png":png,@"name":name,@"date":date}];
+    }
+    MCDBadgeUpdateStatus();
 }
 static NSData *MCDBadgeThumb(UIImage *image) {
     if(!image||image.size.width<24||image.size.height<24)return nil;
@@ -32,6 +50,7 @@ static NSData *MCDBadgeThumb(UIImage *image) {
     return png.length<=180000?png:nil;
 }
 static NSData *MCDBadgeComparison(UIImage *image);
+static BOOL MCDBadgeSimilar(UIImage *a,UIImage *b);
 static BOOL MCDBadgeHasColor(UIImage *image){
     NSData *data=MCDBadgeComparison(image);const unsigned char *p=data.bytes;NSUInteger color=0,total=0;
     for(NSUInteger i=0;i+3<data.length;i+=4){int hi=MAX(p[i],MAX(p[i+1],p[i+2])),lo=MIN(p[i],MIN(p[i+1],p[i+2]));
@@ -51,7 +70,7 @@ static void MCDBadgePageTags(UIView *v,UIWindow *w,NSMutableSet<NSString *> *tag
     for(UIView *child in v.subviews)MCDBadgePageTags(child,w,tags,depth+1,budget);
 }
 static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,BOOL *changed) {
-    if(!v||depth>28||!*budget||!MCDLive(v,w)||MCDSkipText(v)||MCDBadgeCache.count>=8)return;--*budget;
+    if(!v||depth>28||!*budget||!MCDLive(v,w)||MCDSkipText(v)||MCDBadgeCache.count>=MCDBadgeLimit)return;--*budget;
     if([v isKindOfClass:UITableViewCell.class]){
         UITableViewCell *cell=(UITableViewCell *)v;CGRect row=MCDRect(cell,w);
         if(!MCDNearRect(row,row,0,0,440,197))return;
@@ -59,18 +78,27 @@ static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUIntege
             CGRect f=MCDRect(card,w);BOOL fits=NO;
             for(int i=0;i<3;i++)if(MCDNearRect(f,row,(double[]){21,158,296}[i],12,123,162))fits=YES;
             if(!fits||!MCDLive(card,w)||!CGRectContainsRect(w.bounds,CGRectInset(f,0,3)))continue;
-            UIImageView *mainImage=nil;BOOL lit=NO,title=NO,button=NO;NSUInteger mains=0;
+            UIImageView *mainImage=nil;NSString *name=nil,*date=nil;BOOL button=NO;NSUInteger mains=0;
             for(UIView *child in card.subviews){
                 CGRect g=MCDRect(child,w);
                 if([child isKindOfClass:UIImageView.class]&&mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,0,123,123)){mainImage=(UIImageView *)child;++mains;}
-                if([child isKindOfClass:UILabel.class]&&mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,126,123,18))title=YES;
+                if([child isKindOfClass:UILabel.class]&&mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,126,123,18))name=MCDBadgeSafeName(MCDTitle(child));
                 if([child isKindOfClass:UIButton.class]&&mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,0,123,162))button=YES;
                 if([child isMemberOfClass:UIView.class]&&CGRectGetMinY(g)>CGRectGetMinY(f)+140&&CGRectGetHeight(g)<22)
-                    for(UIView *label in child.subviews)if([label isKindOfClass:UILabel.class]&&MCDBadgeLit(MCDTitle(label))){lit=YES;break;}
+                    for(UIView *label in child.subviews)if([label isKindOfClass:UILabel.class]&&MCDBadgeLit(MCDTitle(label))){date=MCDTitle(label);break;}
             }
-            if(!lit||!title||!button||mains!=1||!mainImage.image||[MCDBadgeSeen containsObject:mainImage.image]||!MCDBadgeHasColor(mainImage.image))continue;
+            if(!date.length||!name.length||!button||mains!=1||!mainImage.image||[MCDBadgeSeen containsObject:mainImage.image]||!MCDBadgeHasColor(mainImage.image))continue;
             [MCDBadgeSeen addObject:mainImage.image];NSData *thumb=MCDBadgeThumb(mainImage.image);
-            if(thumb&&![MCDBadgeCache containsObject:thumb]&&MCDBadgeCache.count<8){[MCDBadgeCache addObject:thumb];*changed=YES;}
+            if(!thumb)continue;
+            NSDictionary *entry=@{@"png":thumb,@"name":name,@"date":date};
+            NSUInteger match=NSNotFound;
+            for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
+                NSDictionary *old=MCDBadgeCache[i];NSData *oldPNG=old[@"png"];
+                if([oldPNG isEqual:thumb]||(![old[@"name"] length]&&MCDBadgeSimilar([UIImage imageWithData:oldPNG],mainImage.image))){match=i;break;}
+            }
+            if(match!=NSNotFound){
+                if(![MCDBadgeCache[match][@"name"] length]){MCDBadgeCache[match]=entry;*changed=YES;}
+            }else if(MCDBadgeCache.count<MCDBadgeLimit){[MCDBadgeCache addObject:entry];*changed=YES;}
         }
         return;
     }
@@ -78,7 +106,7 @@ static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUIntege
 }
 static void MCDBadgeHarvest(UIWindow *w,UIViewController *top) {
     if(!MCDBadgeShowcaseEnabled||!w||!top||MCDArmed||MCDSensitiveController(top)||MCDLive(MCDTabs(top).tabBar,w))return;
-    MCDLoadBadgeCache();if(MCDBadgeCache.count>=8)return;
+    MCDLoadBadgeCache();if(MCDBadgeCache.count>=MCDBadgeLimit)return;
     NSMutableSet *tags=[NSMutableSet set];NSUInteger budget=4000;
     MCDBadgePageTags(top.viewIfLoaded,w,tags,0,&budget);
     if(!budget||(![tags containsObject:@"我的徽章"]&&![tags containsObject:@"麦麦徽章"])||
@@ -87,9 +115,9 @@ static void MCDBadgeHarvest(UIWindow *w,UIViewController *top) {
     budget=4000;BOOL changed=NO;MCDBadgeHarvestRows(top.viewIfLoaded,w,0,&budget,&changed);
     if(changed){
         NSData *data=[NSPropertyListSerialization dataWithPropertyList:MCDBadgeCache format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-        if(data.length&&data.length<1500000)[data writeToURL:MCDBadgeCacheURL() options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil];
+        if(data.length&&data.length<MCDBadgeMaxCacheBytes)[data writeToURL:MCDBadgeCacheURL() options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil];
     }
-    MCDBadgeFinding=[NSString stringWithFormat:@"本机已缓存 %lu 枚已点亮徽章",(unsigned long)MCDBadgeCache.count];
+    MCDBadgeUpdateStatus();
 }
 static void MCDRestoreBadgePreview(void) {
     [MCDBadgePreview removeFromSuperview];MCDBadgePreview=nil;MCDBadgeAnchor=nil;MCDBadgeDisplayed=nil;
@@ -112,6 +140,49 @@ static BOOL MCDBadgeSimilar(UIImage *a,UIImage *b){
     for(NSUInteger i=0;i<aa.length;i+=4){for(int channel=0;channel<3;channel++){total+=abs((int)p[i+channel]-(int)q[i+channel]);++n;}}
     return n&&((double)total/n)<13;
 }
+@interface MCDBadgeLocalDetail : UIViewController
+@property(nonatomic,strong) NSDictionary *entry;
+@end
+@implementation MCDBadgeLocalDetail
+- (void)viewDidLoad {
+    [super viewDidLoad];self.view.backgroundColor=UIColor.systemBackgroundColor;
+    self.title=@"徽章本地详情";
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
+    UIImageView *icon=[[UIImageView alloc] initWithImage:[UIImage imageWithData:self.entry[@"png"]]];
+    icon.contentMode=UIViewContentModeScaleAspectFit;icon.translatesAutoresizingMaskIntoConstraints=NO;
+    UILabel *name=[UILabel new];name.translatesAutoresizingMaskIntoConstraints=NO;name.text=[self.entry[@"name"] length]?self.entry[@"name"]:@"名称待采集";
+    name.font=[UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];name.textAlignment=NSTextAlignmentCenter;name.numberOfLines=2;
+    UILabel *date=[UILabel new];date.translatesAutoresizingMaskIntoConstraints=NO;
+    date.text=[self.entry[@"date"] length]?self.entry[@"date"]:@"点亮日期待采集";
+    date.textColor=UIColor.secondaryLabelColor;date.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];date.textAlignment=NSTextAlignmentCenter;
+    UILabel *note=[UILabel new];note.translatesAutoresizingMaskIntoConstraints=NO;note.text=@"本机缓存预览 · 非麦当劳原生详情页";note.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];note.textColor=UIColor.secondaryLabelColor;note.textAlignment=NSTextAlignmentCenter;
+    for(UIView *v in @[icon,name,date,note])[self.view addSubview:v];
+    UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [icon.topAnchor constraintEqualToAnchor:safe.topAnchor constant:20],
+        [icon.widthAnchor constraintEqualToConstant:180],[icon.heightAnchor constraintEqualToConstant:180],
+        [name.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:14],[name.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],[name.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [date.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:7],[date.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],[date.trailingAnchor constraintEqualToAnchor:name.trailingAnchor],
+        [note.topAnchor constraintEqualToAnchor:date.bottomAnchor constant:18],[note.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],[note.trailingAnchor constraintEqualToAnchor:name.trailingAnchor]]];
+}
+- (void)close{[self.navigationController dismissViewControllerAnimated:YES completion:nil];}
+@end
+@interface MCDBadgeTapTarget : NSObject
+- (void)openBadge:(UIButton *)sender;
+@end
+@implementation MCDBadgeTapTarget
+- (void)openBadge:(UIButton *)sender {
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    if(!top||!MCDIsMine(top)||MCDSensitiveController(top)||!MCDInside(sender,MCDBadgePreview)||!MCDLive(sender,w)||
+       !MCDInside(MCDBadgePreview,top.viewIfLoaded)||sender.tag<0||(NSUInteger)sender.tag>=MCDBadgeDisplayed.count)return;
+    MCDBadgeLocalDetail *detail=[MCDBadgeLocalDetail new];detail.entry=MCDBadgeDisplayed[(NSUInteger)sender.tag];
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:detail];
+    nav.modalPresentationStyle=UIModalPresentationFormSheet;MCDSettings=nav;
+    [top presentViewController:nav animated:YES completion:nil];
+}
+@end
+static MCDBadgeTapTarget *MCDBadgeTap;
 static void MCDRenderBadgePreview(NSDictionary<NSNumber *,UIView *> *targets) {
     UIView *badge=targets[@0],*prize=targets[@1],*wallet=targets[@2];
     if(!MCDBadgeShowcaseEnabled||!badge||badge.hidden||!prize.hidden||!wallet.hidden||badge.superview!=prize.superview||badge.superview!=wallet.superview){
@@ -119,20 +190,33 @@ static void MCDRenderBadgePreview(NSDictionary<NSNumber *,UIView *> *targets) {
     }
     MCDLoadBadgeCache(); UIImage *current=nil;
     for(UIView *v in badge.subviews)if([v isKindOfClass:UIImageView.class]&&fabs(v.bounds.size.width-76)<5&&fabs(v.bounds.size.height-76)<5)current=((UIImageView *)v).image;
-    NSMutableArray<NSData *> *shown=[NSMutableArray array];
-    for(NSData *data in MCDBadgeCache){UIImage *image=[UIImage imageWithData:data];if(!image||MCDBadgeSimilar(current,image))continue;[shown addObject:data];if(shown.count>=6)break;}
+    NSMutableArray<NSDictionary *> *shown=[NSMutableArray array];
+    for(NSDictionary *entry in MCDBadgeCache){UIImage *image=[UIImage imageWithData:entry[@"png"]];if(!image||MCDBadgeSimilar(current,image))continue;[shown addObject:entry];}
     CGRect area=CGRectUnion(prize.frame,wallet.frame);
     if(shown.count==0||CGRectGetWidth(area)<200||CGRectGetHeight(area)<100){MCDRestoreBadgePreview();return;}
     if(MCDBadgeAnchor==badge&&[MCDBadgeDisplayed isEqualToArray:shown]&&MCDBadgePreview.superview==badge.superview&&CGRectEqualToRect(MCDBadgePreview.frame,area))return;
     MCDRestoreBadgePreview();MCDBadgeAnchor=badge;MCDBadgeDisplayed=[shown copy];
-    UIView *panel=[[UIView alloc] initWithFrame:area];panel.userInteractionEnabled=NO;panel.backgroundColor=UIColor.secondarySystemBackgroundColor;
+    UIView *panel=[[UIView alloc] initWithFrame:area];panel.userInteractionEnabled=YES;panel.backgroundColor=UIColor.secondarySystemBackgroundColor;
     panel.layer.cornerRadius=16;panel.clipsToBounds=YES;
     UILabel *title=[[UILabel alloc] initWithFrame:CGRectMake(10,4,CGRectGetWidth(area)-20,18)];
-    title.text=@"已点亮徽章";title.font=[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];title.textAlignment=NSTextAlignmentCenter;
-    [panel addSubview:title];CGFloat cw=CGRectGetWidth(area)/3,ch=(CGRectGetHeight(area)-23)/2;
+    title.text=@"已点亮徽章 · 左右滑动";title.font=[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];title.textAlignment=NSTextAlignmentCenter;
+    [panel addSubview:title];
+    UIScrollView *scroll=[[UIScrollView alloc] initWithFrame:CGRectMake(0,23,CGRectGetWidth(area),CGRectGetHeight(area)-23)];
+    scroll.directionalLockEnabled=YES;scroll.alwaysBounceVertical=NO;scroll.showsVerticalScrollIndicator=NO;
+    scroll.showsHorizontalScrollIndicator=YES;scroll.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
+    CGFloat cw=CGRectGetWidth(area)/3,ch=CGRectGetHeight(scroll.bounds)/2;
+    NSUInteger columns=(shown.count+1)/2;
+    scroll.contentSize=CGSizeMake(MAX(CGRectGetWidth(area),columns*cw),CGRectGetHeight(scroll.bounds));
+    if(!MCDBadgeTap)MCDBadgeTap=[MCDBadgeTapTarget new];
     for(NSUInteger i=0;i<shown.count;i++){
-        UIImageView *iv=[[UIImageView alloc] initWithImage:[UIImage imageWithData:shown[i]]];iv.contentMode=UIViewContentModeScaleAspectFit;
-        iv.frame=CGRectMake((i%3)*cw+7,23+(i/3)*ch,cw-14,ch-3);[panel addSubview:iv];
+        NSDictionary *entry=shown[i];NSString *name=[entry[@"name"] length]?entry[@"name"]:@"名称待采集";
+        UIButton *tile=[UIButton buttonWithType:UIButtonTypeCustom];tile.frame=CGRectMake((i/2)*cw,(i%2)*ch,cw,ch-2);tile.tag=i;
+        tile.accessibilityLabel=name;[tile addTarget:MCDBadgeTap action:@selector(openBadge:) forControlEvents:UIControlEventTouchUpInside];
+        UIImageView *iv=[[UIImageView alloc] initWithImage:[UIImage imageWithData:entry[@"png"]]];iv.contentMode=UIViewContentModeScaleAspectFit;
+        iv.frame=CGRectMake(7,0,cw-14,MAX(1,ch-17));iv.userInteractionEnabled=NO;[tile addSubview:iv];
+        UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake(3,ch-17,cw-6,14)];
+        label.text=name;label.textAlignment=NSTextAlignmentCenter;label.font=[UIFont systemFontOfSize:10];label.adjustsFontSizeToFitWidth=YES;label.minimumScaleFactor=.75;label.lineBreakMode=NSLineBreakByTruncatingTail;
+        label.userInteractionEnabled=NO;[tile addSubview:label];[scroll addSubview:tile];
     }
-    [badge.superview addSubview:panel];MCDBadgePreview=panel;
+    [panel addSubview:scroll];[badge.superview addSubview:panel];MCDBadgePreview=panel;
 }

@@ -1,5 +1,8 @@
 static NSString * const MCDPreferenceKey=@"com.yanyuan.mcd-ui.preferences.v1";
 static BOOL MCDPreferencesLoaded=NO;
+static BOOL MCDBadgeEligible(void){
+    return [MCDMyEnabled containsIndex:1]&&[MCDMyEnabled containsIndex:2]&&![MCDMyEnabled containsIndex:0];
+}
 static void MCDSavePreferences(void){
     NSMutableArray *my=[NSMutableArray array];
     [MCDMyEnabled enumerateIndexesUsingBlock:^(NSUInteger idx,__unused BOOL *stop){if(idx<=17)[my addObject:@(idx)];}];
@@ -20,6 +23,8 @@ static void MCDLoadPreferences(void){
     else MCDLoadSkin();
     MCDMyEnabled=[NSMutableIndexSet indexSet];id list=d[@"my"];
     if([list isKindOfClass:NSArray.class])for(id x in list)if([x isKindOfClass:NSNumber.class]&&[x integerValue]>=0&&[x unsignedIntegerValue]<=17)[MCDMyEnabled addIndex:[x unsignedIntegerValue]];
+    if(!MCDBadgeEligible())MCDBadgeShowcaseEnabled=NO;
+    if(MCDBadgeShowcaseEnabled)MCDLoadBadgeCache();
 }
 static void MCDSuspendAll(void){
     MCDRestoreHome();MCDRestoreMy();MCDRestoreTabs();MCDRestoreGlass();MCDRestoreSkin();
@@ -49,7 +54,7 @@ static void MCDResetAll(void){
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section{
     if(section==0)return [NSString stringWithFormat:@"仅隐藏视图，暂保留原高度。关闭设置后生效；上次首页状态：%@。%@。%@",MCDHomeStatus,MCDModuleContextFinding,MCDSkinFinding];
     if(section==1)return [NSString stringWithFormat:@"均分优先半屏热区，失败尝试居中原生按钮，仍失败才回退两端。%@。%@",MCDTabFinding,MCDGlassFinding];
-    if(section==2)return [NSString stringWithFormat:@"建议保留钱包、订单、地址和设置。滚至底部核对12项后收起原生行。顶部优惠已定位。%@；%@",MCDMyLayoutFinding,MCDBadgeFinding];
+    if(section==2)return [NSString stringWithFormat:@"展柜需保留我的徽章并隐藏奖品、钱包。开启后自动缓存浏览到的真实徽章；左右滑动，点击为本地预览。顶部优惠行独立收起；滚至底部核对12项原生列表。%@；%@",MCDMyLayoutFinding,MCDBadgeFinding];
     return @"所有开关保存在本机。诊断暂时还原显示，不清空配置。保存默认皮肤需自己断网并打开默认首页，且识别四项底栏；不屏蔽网络。";
 }
 - (void)changed:(UISwitch *)control{
@@ -59,7 +64,7 @@ static void MCDResetAll(void){
     else if(tag==3){MCDYellowEnabled=on;if(!on&&MCDYellowApplied){MCDVisualRestore(MCDYellowContent);MCDYellowApplied=NO;}}
     else if(tag==4){MCDTwoTabEnabled=on;if(!on){MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";MCDRestoreTabs();MCDTabFinding=@"未开启";}[self.tableView reloadData];}
     else if(tag==5){MCDTabBalanceEnabled=on;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";if(on)MCDTwoTabEnabled=YES;MCDRestoreTabs();[self.tableView reloadData];}
-    else if(tag==6){MCDBadgeShowcaseEnabled=on;if(!on)MCDRestoreBadgePreview();}
+    else if(tag==6){MCDBadgeShowcaseEnabled=on&&MCDBadgeEligible();if(!MCDBadgeShowcaseEnabled)MCDRestoreBadgePreview();else MCDLoadBadgeCache();control.on=MCDBadgeShowcaseEnabled;}
     else if(tag==7){MCDGlassEnabled=on;if(!on){MCDRestoreGlass();MCDGlassFinding=@"未开启";}}
     else if(tag==8){MCDSkinEnabled=on;if(!on){MCDSkinCapturePending=NO;MCDRestoreSkin();}}
     else if(tag>=100&&tag<=117){
@@ -67,6 +72,10 @@ static void MCDResetAll(void){
         if(on)[MCDMyEnabled addIndex:kind];
         else{[MCDMyEnabled removeIndex:kind];for(UIView *v in MCDMyHidden.keyEnumerator.allObjects)
             if([[MCDMyHidden objectForKey:v] unsignedIntegerValue]==kind){MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];}}
+    }
+    if(tag>=100&&tag<=102){
+        if(!MCDBadgeEligible()){MCDBadgeShowcaseEnabled=NO;MCDRestoreBadgePreview();}
+        [self.tableView reloadData];
     }
     MCDSavePreferences();
 }
@@ -92,7 +101,7 @@ static void MCDResetAll(void){
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
     }
     cell.textLabel.text=title;
-    if(tag){UISwitch *sw=[UISwitch new];sw.tag=tag;sw.on=on;sw.accessibilityLabel=title;[sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=sw;}
+    if(tag){UISwitch *sw=[UISwitch new];sw.tag=tag;sw.on=on;sw.enabled=(tag!=6||MCDBadgeEligible());sw.accessibilityLabel=title;[sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged];cell.accessoryView=sw;}
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path{
