@@ -178,4 +178,9 @@ static inline size_t mcd_standalone_target(size_t count,bool mine){
 static inline bool mcd_standalone_allowed(size_t count,size_t index,bool compact){
     return (count==4||count==5)&&index<count&&(!compact||index==0||index==count-1);
 }
+// Suppress only the single proven original bar while glass owns the
+// visible root. No global or unrelated tab bar is affected.
+static inline bool mcd_bar_lock_eligible(bool activeLock,bool enabled,bool ownsHidden,bool sameBar,bool sameRoot,bool sameModel,bool panel) {
+    return activeLock&&enabled&&ownsHidden&&sameBar&&sameRoot&&sameModel&&panel;
+}
 #endif

@@ -1,4 +1,4 @@
-// V21: real SwiftUI glassEffect surface directly, original tab navigation stays intact.
+// V22: real SwiftUI glassEffect with scoped suppression of the verified original bar.
 // Display all verified original tabs, or only Home/Mine when simplification is requested.
 // Never replace the controller, data source, delegate, or original items.
 static __weak UITabBarController *MCDStandaloneOwner;
@@ -170,14 +170,76 @@ static BOOL MCDStandaloneSelectedIsRoot(UITabBarController *tabs) {
         return ((UINavigationController *)selected).viewControllers.count==1;
     return selected!=nil;
 }
+// The app can unhide its native UITabBar while scrolling. Intercept only
+// the exact original instance, only while our validated glass surface owns
+// its visibility. Never swizzle UITabBar globally or touch a business view.
+static __weak UITabBar *MCDStandaloneLockedBar;
+static Class MCDStandaloneBarClass;
+static BOOL MCDStandaloneBarLock=NO,MCDStandaloneBarWasHidden=NO;
+static BOOL MCDStandaloneBarLockEligible(UITabBar *bar){
+    UITabBarController *tabs=MCDStandaloneOwner;
+    if(!bar||!tabs||bar!=MCDStandaloneLockedBar||tabs.tabBar!=bar)return NO;
+    return mcd_bar_lock_eligible(MCDStandaloneBarLock,MCDStandaloneEnabled,MCDStandaloneOwnsHidden,true,
+        MCDStandaloneSelectedIsRoot(tabs),MCDStandaloneModel(tabs),MCDStandalonePanel!=nil);
+}
+static void MCDStandaloneBarSetHidden(UITabBar *bar,SEL cmd,BOOL hidden){
+    IMP base=class_getMethodImplementation(UITabBar.class,cmd);
+    if(base)((void(*)(id,SEL,BOOL))base)(bar,cmd,MCDStandaloneBarLockEligible(bar)?YES:hidden);
+}
+static void MCDStandaloneBarLayout(UITabBar *bar,SEL cmd){
+    IMP base=class_getMethodImplementation(UITabBar.class,cmd);
+    if(base)((void(*)(id,SEL))base)(bar,cmd);
+    // No layout recursion, no controller mutations in a layout callback.
+    if(MCDStandaloneBarLockEligible(bar)&&!bar.hidden)
+        MCDStandaloneBarSetHidden(bar,@selector(setHidden:),YES);
+}
+static BOOL MCDStandaloneLockNativeBar(UITabBarController *tabs){
+    UITabBar *bar=tabs.tabBar;
+    if(!bar||object_getClass(bar)!=UITabBar.class||MCDStandaloneLockedBar)return NO;
+    if(!MCDStandaloneBarClass){
+        Class cls=objc_allocateClassPair(UITabBar.class,"MCDLab22ScopedOriginalTabBar",0);
+        if(!cls)return NO;
+        Method hidden=class_getInstanceMethod(UITabBar.class,@selector(setHidden:));
+        Method layout=class_getInstanceMethod(UITabBar.class,@selector(layoutSubviews));
+        if(!hidden||!layout||
+           !class_addMethod(cls,@selector(setHidden:),(IMP)MCDStandaloneBarSetHidden,method_getTypeEncoding(hidden))||
+           !class_addMethod(cls,@selector(layoutSubviews),(IMP)MCDStandaloneBarLayout,method_getTypeEncoding(layout))){
+            objc_disposeClassPair(cls);return NO;
+        }
+        objc_registerClassPair(cls);MCDStandaloneBarClass=cls;
+    }
+    MCDStandaloneLockedBar=bar;MCDStandaloneBarLock=YES;
+    object_setClass(bar,MCDStandaloneBarClass);
+    if(object_getClass(bar)!=MCDStandaloneBarClass){MCDStandaloneBarLock=NO;MCDStandaloneLockedBar=nil;return NO;}
+    if(!bar.hidden)MCDStandaloneBarSetHidden(bar,@selector(setHidden:),YES);
+    return bar.hidden;
+}
+static void MCDStandaloneUnlockNativeBar(void){
+    MCDStandaloneBarLock=NO;
+    UITabBar *bar=MCDStandaloneLockedBar;
+    if(bar&&object_getClass(bar)==MCDStandaloneBarClass)object_setClass(bar,UITabBar.class);
+    // Keep weak identity until the original root is safe to restore.
+}
+static void MCDStandaloneRestoreOriginalBarVisibility(UITabBarController *tabs){
+    if(!tabs)return;
+    UITabBar *bar=MCDStandaloneLockedBar;
+    if(@available(iOS 18.0,*)){
+        if(tabs.isTabBarHidden)[tabs setTabBarHidden:NO animated:NO];
+        // UIKit may think it is visible while our scoped setter had kept
+        // it hidden. Restore only our exact instance at the verified root.
+        if(bar&&bar==tabs.tabBar&&[bar isKindOfClass:UITabBar.class]&&
+           !tabs.isTabBarHidden&&!MCDStandaloneBarWasHidden&&bar.hidden)bar.hidden=NO;
+    }
+}
 static void MCDStandaloneClearOwnership(void) {
     MCDStandaloneOwner=nil;MCDStandaloneControllers=nil;MCDStandaloneItems=nil;
-    MCDStandaloneOwnsHidden=NO;MCDStandaloneOwnsInsets=NO;
+    MCDStandaloneOwnsHidden=NO;MCDStandaloneOwnsInsets=NO;MCDStandaloneBarLock=NO;MCDStandaloneLockedBar=nil;
 }
 static void MCDRestoreStandalone(void) {
     ++MCDStandaloneGeneration;MCDStandalonePending=NO;MCDStandaloneApplying=NO;
     UITabBarController *tabs=MCDStandaloneOwner;
     UIViewController *host=MCDStandaloneHost;
+    MCDStandaloneUnlockNativeBar();
     // The independent host owns its own hosting child. It is never added as
     // a child of the application's UITabBarController, whose children are
     // the original business pages. Balance only our own appearance calls.
@@ -194,9 +256,7 @@ static void MCDRestoreStandalone(void) {
     }
     MCDStandaloneOwnsInsets=NO;
     if(tabs&&MCDStandaloneOwnsHidden&&!MCDStandaloneSelectedIsRoot(tabs))return;
-    if(tabs&&MCDStandaloneOwnsHidden){
-        if(@available(iOS 18.0,*)){if(tabs.isTabBarHidden)[tabs setTabBarHidden:NO animated:NO];}
-    }
+    if(tabs&&MCDStandaloneOwnsHidden)MCDStandaloneRestoreOriginalBarVisibility(tabs);
     MCDStandaloneClearOwnership();
 }
 static void MCDStandaloneFlushPending(UIWindow *w,UIViewController *top) {
@@ -204,7 +264,7 @@ static void MCDStandaloneFlushPending(UIWindow *w,UIViewController *top) {
     UITabBarController *tabs=MCDStandaloneOwner;
     if(!tabs){MCDStandaloneClearOwnership();return;}
     if(top&&MCDTabs(top)==tabs&&MCDStandaloneRootSelected(tabs,top)){
-        if(@available(iOS 18.0,*)){if(tabs.isTabBarHidden)[tabs setTabBarHidden:NO animated:NO];}
+        MCDStandaloneRestoreOriginalBarVisibility(tabs);
         MCDStandaloneClearOwnership();
     }
 }
@@ -235,10 +295,19 @@ static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
     UITabBarController *tabs=MCDStandaloneOwner;
     if(!MCDStandaloneOwnsHidden){MCDStandaloneRepairDetail=@"原栏隐藏所有权丢失";return NO;}
     if(@available(iOS 26.0,*)){
+        if(!MCDStandaloneBarLock||MCDStandaloneLockedBar!=tabs.tabBar||
+           object_getClass(tabs.tabBar)!=MCDStandaloneBarClass){
+            MCDStandaloneRepairDetail=@"原底栏实例或可见性锁发生变化";return NO;
+        }
         if(!MCDStandaloneNativeGone(tabs,w)){
-            MCDStandalonePanel.hidden=YES;
+            // System intent and visual suppression are separate. The scoped
+            // setter keeps the original noninteractive/invisible while the
+            // original controller recomputes its content layout.
             [tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
-            if(!MCDStandaloneNativeGone(tabs,w)){MCDStandaloneRepairDetail=@"原栏仍占据可见区域";return NO;}
+            if(!tabs.tabBar.hidden)MCDStandaloneBarSetHidden(tabs.tabBar,@selector(setHidden:),YES);
+            if(!MCDStandaloneNativeGone(tabs,w)){
+                MCDStandalonePanel.hidden=YES;MCDStandaloneRepairDetail=@"原栏隐藏状态重新布局未通过";return NO;
+            }
         }
         UIEdgeInsets current=tabs.additionalSafeAreaInsets;
         if(fabs(current.bottom-MCDStandaloneAppliedInsets.bottom)>=0.5){
@@ -251,6 +320,15 @@ static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
         if(MCDStandalonePanel.superview!=tabs.viewIfLoaded){MCDStandaloneRepairDetail=@"宿主视图脱离原页面容器";return NO;}
         CGRect frame=MCDStandaloneFrame(w,tabs.view);
         if(CGRectIsEmpty(frame)){MCDStandaloneRepairDetail=@"可用安全区不足";return NO;}
+        // The old system bar must not silently reserve an additional strip.
+        // Our own inset may occupy the glass band, but no extra original bar
+        // can shrink the content guide above its top edge.
+        if(CGRectGetMaxY(tabs.contentLayoutGuide.layoutFrame)<CGRectGetMinY(frame)-4){
+            [tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
+            if(CGRectGetMaxY(tabs.contentLayoutGuide.layoutFrame)<CGRectGetMinY(frame)-4){
+                MCDStandaloneRepairDetail=@"原底栏额外占位未释放";return NO;
+            }
+        }
         if(!CGRectEqualToRect(MCDStandalonePanel.frame,frame))MCDStandalonePanel.frame=frame;
         MCDStandalonePanel.hidden=NO;
         [tabs.view bringSubviewToFront:MCDStandalonePanel];
@@ -385,7 +463,7 @@ static NSArray<NSString *> *MCDStandaloneInitial(UIWindow *w,UIViewController *t
             // An image-only changing campaign may genuinely have no usable
             // text. Its hit and original controller are still verified.
             // Use a neutral slot label, never claim a guessed function.
-            if(!title.length)title=[NSString stringWithFormat:@"第%lu项",(unsigned long)(i+1)];
+            if(!title.length)title=i==n-2?@"麦麦商城":[NSString stringWithFormat:@"第%lu项",(unsigned long)(i+1)];
         }
         if([titles containsObject:title])return nil;
         [titles addObject:title];
@@ -445,10 +523,15 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
     }
     if(@available(iOS 26.0,*)){
         MCDRestoreTabs();MCDRestoreGlass();
+        MCDStandaloneBarWasHidden=tabs.tabBar.hidden;
+        if(object_getClass(tabs.tabBar)!=UITabBar.class){MCDStandaloneFail(@"原底栏类型发生变化，保留原栏");return;}
         MCDStandaloneOwnsHidden=YES;[tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
         CGRect safe=[w convertRect:w.safeAreaLayoutGuide.layoutFrame toView:tabs.view];
         if(!MCDStandaloneNativeGone(tabs,w)||CGRectGetMaxY(tabs.contentLayoutGuide.layoutFrame)<CGRectGetMaxY(safe)-4){
             MCDStandaloneFail(@"系统未释放原底栏空间，已回退");return;
+        }
+        if(!MCDStandaloneLockNativeBar(tabs)){
+            MCDStandaloneFail(@"原底栏可见性锁未安装，保留原栏");return;
         }
         CGRect frame=MCDStandaloneFrame(w,tabs.view);
         if(CGRectIsEmpty(frame)){MCDStandaloneFail(@"SwiftUI 底栏空间不足");return;}
