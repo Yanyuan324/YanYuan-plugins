@@ -14,6 +14,7 @@ private final class MCDNativeTabState: ObservableObject {
     }
     let items: [Item]
     @Published var selection: Int
+    @Published private(set) var nativeIcons: [Int: UIImage] = [:]
     @Published private(set) var glassFallback = false
     var glassFrames: [Int: CGRect] = [:]
     private let selectAction: (Int) -> Void
@@ -36,6 +37,10 @@ private final class MCDNativeTabState: ObservableObject {
         guard index == items.last?.id, let settingsAction else { return }
         settingsAction()
     }
+    func setNativeIcon(_ image: UIImage, index: Int) {
+        guard items.contains(where: { $0.id == index }) else { return }
+        nativeIcons[index] = image
+    }
     func update(_ index: Int) {
         guard items.contains(where: { $0.id == index }), selection != index else { return }
         selection = index
@@ -53,16 +58,34 @@ private struct MCDGlassFramesKey: PreferenceKey {
 @available(iOS 26.0, *)
 private struct MCDGlassTabsView: View {
     @ObservedObject var model: MCDNativeTabState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private func label(_ item: MCDNativeTabState.Item) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: item.symbol).font(.system(size: 21, weight: .semibold))
-            Text(item.title).font(.system(size: 10, weight: .medium))
-                .lineLimit(1).minimumScaleFactor(0.6)
+        let selected = model.selection == item.id
+        return VStack(spacing: 2) {
+            Group {
+                if let artwork = model.nativeIcons[item.id] {
+                    Image(uiImage: artwork)
+                        .renderingMode(.original)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Image(systemName: item.symbol)
+                        .font(.system(size: 23, weight: .medium))
+                        .symbolVariant(selected ? .fill : .none)
+                        .foregroundStyle(Color.primary)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .scaleEffect(selected && !reduceMotion ? 1.035 : 1.0)
+            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.70), value: selected)
+            Text(item.title)
+                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .lineLimit(1).minimumScaleFactor(0.75)
         }
-        .foregroundStyle(model.selection == item.id ? Color(red: 0.65, green: 0.39, blue: 0.02) : Color.primary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .background(model.selection == item.id ? Color.primary.opacity(0.075) : Color.clear, in: Capsule())
     }
     @ViewBuilder private func glassButton(_ item: MCDNativeTabState.Item) -> some View {
         if item.id == model.items.last?.id {
@@ -93,27 +116,39 @@ private struct MCDGlassTabsView: View {
     var body: some View {
         GeometryReader { proxy in
             let width = max(0, proxy.size.width - 24)
-            let height: CGFloat = 58
-            HStack(spacing: 0) {
-                ForEach(model.items) { item in
-                    glassButton(item)
-                    .frame(width: max(0, (width - 8) / CGFloat(model.items.count)), height: height - 8)
-                    .background {
-                        GeometryReader { child in
-                            Color.clear.preference(key: MCDGlassFramesKey.self,
-                                value: [item.id: child.frame(in: .named("MCDGlassTabSurface"))])
-                        }
+            let height: CGFloat = 64
+            let slotWidth = max(0, (width - 8) / CGFloat(model.items.count))
+            let selectedSlot = model.items.firstIndex(where: { $0.id == model.selection }) ?? 0
+            ZStack(alignment: .leading) {
+                // One material for the entire navigation surface; a single
+                // moving selection indicator, not a second layer of glass.
+                Capsule()
+                    .fill(Color.primary.opacity(reduceTransparency ? 0.17 : 0.09))
+                    .frame(width: max(0, slotWidth - 4), height: height - 10)
+                    .offset(x: 6 + slotWidth * CGFloat(selectedSlot))
+                    .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: model.selection)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                HStack(spacing: 0) {
+                    ForEach(model.items) { item in
+                        glassButton(item)
+                            .frame(width: slotWidth, height: height - 8)
+                            .background {
+                                GeometryReader { child in
+                                    Color.clear.preference(key: MCDGlassFramesKey.self,
+                                        value: [item.id: child.frame(in: .named("MCDGlassTabSurface"))])
+                                }
+                            }
                     }
                 }
+                .padding(4)
             }
-            .padding(4)
             .glassEffect(.regular.interactive(true), in: Capsule())
             .frame(width: width, height: height)
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
         .coordinateSpace(name: "MCDGlassTabSurface")
         .onPreferenceChange(MCDGlassFramesKey.self) { model.glassFrames = $0 }
-        .animation(.easeInOut(duration: 0.22), value: model.selection)
     }
 }
 
@@ -204,6 +239,9 @@ final class MCDSwiftNativeTabsHost: UIViewController {
     }
     @objc(setSelectedIndex:)
     func setSelectedIndex(_ index: Int) { model.update(index) }
+
+    @objc(setNativeIcon:forIndex:)
+    func setNativeIcon(_ image: UIImage, forIndex index: Int) { model.setNativeIcon(image, index: index) }
 
     @objc(setSettingsAction:)
     func setSettingsAction(_ action: @escaping () -> Void) { model.settingsAction = action }

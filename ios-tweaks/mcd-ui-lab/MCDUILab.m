@@ -1332,6 +1332,7 @@ static NSUInteger MCDStandalonePreflightFailures=0;
 static NSString *MCDStandaloneFinding=@"未开启";
 static void MCDRestoreStandalone(void);
 static BOOL MCDStandaloneContext(UIWindow *w,UIViewController *top);
+static NSString *MCDStandaloneArtworkStatusText(void);
 static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top);
 #include "MCDSettings14.inc"
 // Only accept the original tab controller on its Home or Mine root page.
@@ -1372,6 +1373,7 @@ static UITabBarController *MCDEntryContext(UIWindow *w, UIViewController *top) {
     return tabs;
 }
 #include "MCDStandalone.inc"
+static NSString *MCDStandaloneArtworkStatusText(void){return MCDStandaloneArtworkFinding;}
 // Match the unique visible "我的" icon to its actual native hit control.
 // No dependency on the middle slots, equal spacing, glass background, or
 // MCDPreviewValid. Keep this valid before and after changes to native frames.
