@@ -54,7 +54,7 @@ static void MCDResetAll(void){
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section{
     if(section==0)return [NSString stringWithFormat:@"仅隐藏视图，暂保留原高度。关闭设置后生效；上次首页状态：%@。%@。%@",MCDHomeStatus,MCDModuleContextFinding,MCDSkinFinding];
     if(section==1)return [NSString stringWithFormat:@"均分优先半屏热区，失败尝试居中原生按钮，仍失败才回退两端。%@。%@。独立底栏：%@",MCDTabFinding,MCDGlassFinding,MCDStandaloneFinding];
-    if(section==2)return [NSString stringWithFormat:@"展柜需保留我的徽章并隐藏奖品、钱包。开启后自动缓存浏览到的真实徽章；左右滑动，点击为本地预览。顶部优惠行独立收起；滚至底部核对12项原生列表。%@；%@",MCDMyLayoutFinding,MCDBadgeFinding];
+    if(section==2)return [NSString stringWithFormat:@"展柜需保留我的徽章并隐藏奖品、钱包。开启后自动缓存浏览到的真实徽章；左右滑动，点击为本地预览。顶部优惠行独立收起；列表位置逐项校验。%@；%@；%@",MCDMyLayoutFinding,MCDBadgeFinding,MCDMyPairFinding];
     return @"所有开关保存在本机。诊断暂时还原显示，不清空配置。保存默认皮肤需自己断网并打开默认首页，并识别真实默认点餐副标题；不屏蔽网络。";
 }
 - (void)changed:(UISwitch *)control{
