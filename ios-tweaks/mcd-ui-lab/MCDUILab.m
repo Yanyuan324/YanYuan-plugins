@@ -128,7 +128,7 @@ static void MCDSubtreeKinds(UIView *v, UIWindow *w, unsigned *mask, NSUInteger *
     --*budget;
     MCDTabKind k=MCDKind(MCDTitle(v));
     if (k==MCD_UNKNOWN) k=MCDKind(v.accessibilityLabel);
-    if (k!=MCD_UNKNOWN && MCDVisibleLabel(v,w)) *mask|=1u<<(unsigned)k;
+    if (k!=MCD_UNKNOWN && CGRectIntersectsRect(MCDRect(v,w),w.bounds)) *mask|=1u<<(unsigned)k;
     for (UIView *child in v.subviews) MCDSubtreeKinds(child,w,mask,budget,depth+1);
 }
 static BOOL MCDRowItemGeometry(CGRect r, CGRect b) {
@@ -182,47 +182,95 @@ static NSArray<UIView *> *MCDCustomRow(UIWindow *w) {
     MCDCollectRows(w,w,rows,&budget,0);
     return rows.count==1 && budget>0 ? rows.firstObject:nil;
 }
-static BOOL MCDScheduled=NO;
-static void MCDProbe(NSUInteger retries);
-static void MCDSchedule(NSUInteger retries, NSUInteger seconds) {
-    if (MCDAsked || MCDScheduled) return;
-    MCDScheduled=YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScheduled=NO; MCDProbe(retries); });
-}
-static void MCDLater(NSUInteger retries) { if (retries) MCDSchedule(retries-1,2); }
-static NSUInteger MCDStableCount=0, MCDLastMode=0, MCDLastCount=0;
-static void MCDProbe(NSUInteger retries) {
-    if (MCDAsked) return;
-    UIWindow *w=MCDActiveWindow(); UIViewController *root=w.rootViewController,*top=MCDTop(root);
-    if (!w || !top || !top.viewIfLoaded.window || root.presentedViewController ||
-        top.presentedViewController || [top isKindOfClass:UIAlertController.class] || !MCDAtHome(w)) {
-        MCDStableCount=0; MCDLastMode=0; MCDLastCount=0; MCDLater(retries); return;
+
+static NSString *MCDLabelName(MCDTabKind k) {
+    switch(k) {
+        case MCD_HOME:return @"首页"; case MCD_MINE:return @"我的";
+        case MCD_DRAW:return @"奖励/抽奖"; case MCD_GOLD:return @"麦金卡"; case MCD_MALL:return @"麦麦商城";
+        default:return @"未知";
     }
-    UITabBarController *tab=MCDNativeTab(root,0);
+}
+static NSString *MCDShortClass(UIView *v) {
+    NSString *s=NSStringFromClass(v.class);
+    NSArray<NSString *> *parts=[s componentsSeparatedByString:@"."];
+    s=parts.lastObject ?: s;
+    return s.length>36?[s substringToIndex:36]:s;
+}
+static void MCDTrace(UIView *v, UIWindow *w, NSMutableDictionary<NSNumber *,NSString *> *lines,
+                     NSMutableIndexSet *visible, NSUInteger *budget, NSUInteger depth) {
+    if (!v || !*budget || depth>24 || !MCDLive(v,w)) return;
+    --*budget;
+    CGRect f=MCDRect(v,w),b=w.bounds;
+    if (CGRectIntersectsRect(f,b) && CGRectGetMaxY(f)>=CGRectGetMaxY(b)-170) {
+        MCDTabKind k=MCDKind(MCDTitle(v));
+        if (k==MCD_UNKNOWN) k=MCDKind(v.accessibilityLabel);
+        if (k!=MCD_UNKNOWN) {
+            BOOL accessible=MCDVisibleLabel(v,w);
+            if (!lines[@(k)] || (accessible && ![visible containsIndex:(NSUInteger)k])) {
+                NSMutableArray<NSString *> *chain=[NSMutableArray array];
+                NSUInteger lev=0;
+                for (UIView *p=v;p && p!=w && lev<5;p=p.superview,lev++) {
+                    CGRect r=MCDRect(p,w);
+                    [chain addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f%@",MCDShortClass(p),CGRectGetWidth(r),CGRectGetHeight(r),MCDTouchable(p,w)?@"*":@""]];
+                }
+                lines[@(k)]=[NSString stringWithFormat:@"%@：%@%@",MCDLabelName(k),accessible?@"可触达 ":@"未确认 ",[chain componentsJoinedByString:@" > "]];
+                if (accessible) [visible addIndex:(NSUInteger)k];
+            }
+        }
+    }
+    for (UIView *child in v.subviews) MCDTrace(child,w,lines,visible,budget,depth+1);
+}
+static NSString *MCDDiagnostic(UIWindow *w) {
+    NSMutableDictionary<NSNumber *,NSString *> *lines=[NSMutableDictionary dictionary];
+    NSMutableIndexSet *visible=[NSMutableIndexSet indexSet]; NSUInteger budget=6000;
+    MCDTrace(w,w,lines,visible,&budget,0);
+    NSMutableArray<NSString *> *report=[NSMutableArray arrayWithObject:[NSString stringWithFormat:
+        @"UI实验3：首页标记 %@；匹配底部标签 %lu/5；* 表示触达该视图。",MCDAtHome(w)?@"有":@"未确认",(unsigned long)lines.count]];
+    for (unsigned k=MCD_HOME;k<=MCD_MALL;k++) {
+        [report addObject:lines[@(k)] ?: [NSString stringWithFormat:@"%@：未找到",MCDLabelName((MCDTabKind)k)]];
+    }
+    return [report componentsJoinedByString:@"\n"];
+}
+static BOOL MCDScheduled=NO;
+static void MCDScan(NSUInteger retries);
+static void MCDReady(NSUInteger retries);
+static void MCDAfterScan(NSUInteger seconds) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScan(5); });
+}
+static UIViewController *MCDPresenter(UIWindow *w) {
+    UIViewController *root=w.rootViewController,*top=MCDTop(root);
+    if (!w || !top || !top.viewIfLoaded.window || root.presentedViewController ||
+        top.presentedViewController || [top isKindOfClass:UIAlertController.class]) return nil;
+    return top;
+}
+static void MCDScan(NSUInteger retries) {
+    UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
+    if (!top) {
+        if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScan(retries-1); });
+        return;
+    }
+    UITabBarController *tab=MCDNativeTab(w.rootViewController,0);
     NSArray<UIViewController *> *keep=nil;
     BOOL nativeSafe=tab && MCDCheckNativeTabs(tab,w,&keep);
     NSArray<UIView *> *row=nativeSafe?nil:MCDCustomRow(w);
-    NSUInteger mode=nativeSafe?1:(row?2:0),count=nativeSafe?tab.viewControllers.count:row.count;
-    if (mode==MCDLastMode && count==MCDLastCount) MCDStableCount++;
-    else { MCDStableCount=1; MCDLastMode=mode; MCDLastCount=count; }
-    // Prefer the full five-item network layout. Give the four-item/offline layout longer to settle.
-    NSUInteger needed=count==5?3:7;
-    if (MCDStableCount<needed) { if (retries) MCDLater(retries); return; }
-    if (!mode) {
-        if (retries) { MCDLater(retries); return; }
-        MCDAsked=YES;
-        UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 2" message:@"已确认首页，但未找到结构唯一且可点击的底栏组合。本次不隐藏任何控件。请截图反馈。" preferredStyle:UIAlertControllerStyleAlert];
-        [notice addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
-        [top presentViewController:notice animated:YES completion:nil];
+    NSUInteger count=nativeSafe?tab.viewControllers.count:row.count;
+    NSString *diagnostic=MCDDiagnostic(w);
+    if (!nativeSafe && !row) {
+        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 3：诊断"
+            message:@"注入成功，但未找到唯一、可触达且顺序正确的底栏组合，没有修改。可复制诊断发给开发者（仅控件类型、尺寸与已知标签）。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"复制诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ UIPasteboard.generalPasteboard.string=diagnostic; }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"5 秒后重新扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(5); }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+        [top presentViewController:a animated:YES completion:nil];
         return;
     }
-    MCDAsked=YES;
-    NSString *message=[NSString stringWithFormat:@"已确认首页与%@底栏（%lu 项）。试验仅隐藏中间的 %lu 项，保留首页和我的；自定义布局可能保留空位。彻底重启 App 恢复。先不要实际下单或支付。",nativeSafe?@"原生":@"自定义",(unsigned long)count,(unsigned long)(count-2)];
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 2" message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"试验隐藏" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    NSString *message=[NSString stringWithFormat:@"检测到%@底栏（%lu 项），可尝试隐藏中间 %lu 项，仅保留首页和我的。请确认当前停在首页，试验后先不要实际点餐付款。重启恢复，自定义布局可能留空。",nativeSafe?@"原生":@"自定义",(unsigned long)count,(unsigned long)(count-2)];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 3：已识别" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"确认在首页，试验隐藏" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.65*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIWindow *active=MCDActiveWindow();
-            if (!active || active!=w || !MCDAtHome(active)) return;
+            UIWindow *active=MCDActiveWindow(); UIViewController *p=MCDPresenter(active);
+            if (!active || active!=w || !p) return;
             if (nativeSafe) {
                 UITabBarController *liveTab=MCDNativeTab(active.rootViewController,0);
                 NSArray<UIViewController *> *safeKeep=nil;
@@ -249,8 +297,27 @@ static void MCDProbe(NSUInteger retries) {
             }
         });
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"不修改" style:UIAlertActionStyleCancel handler:nil]];
-    [top presentViewController:alert animated:YES completion:nil];
+    [a addAction:[UIAlertAction actionWithTitle:@"复制诊断（不修改）" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ UIPasteboard.generalPasteboard.string=diagnostic; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"不修改" style:UIAlertActionStyleCancel handler:nil]];
+    [top presentViewController:a animated:YES completion:nil];
+}
+static void MCDSchedule(NSUInteger retries, NSUInteger seconds) {
+    if (MCDAsked || MCDScheduled) return;
+    MCDScheduled=YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScheduled=NO; MCDReady(retries); });
+}
+static void MCDReady(NSUInteger retries) {
+    if (MCDAsked) return;
+    UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
+    if (!top) { if (retries) MCDSchedule(retries-1,2); return; }
+    MCDAsked=YES;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 3：注入成功"
+        message:@"先让网络加载完成，停在首页，再进行扫描。扫描阶段只读取底栏结构，不修改界面。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"5 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(5); }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"15 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(15); }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"不修改" style:UIAlertActionStyleCancel handler:nil]];
+    [top presentViewController:a animated:YES completion:nil];
 }
 __attribute__((constructor)) static void MCDStart(void) {
     @autoreleasepool {
@@ -260,9 +327,9 @@ __attribute__((constructor)) static void MCDStart(void) {
         if (![bundle isEqualToString:@MCD_TARGET_BUNDLE_ID] || ![version isEqualToString:@MCD_TARGET_VERSION] || ![build isEqualToString:@MCD_TARGET_BUILD]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             MCDObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-                MCDSchedule(30,4);
+                MCDSchedule(30,2);
             }];
-            MCDSchedule(30,4);
+            MCDSchedule(30,2);
         });
     }
 }
