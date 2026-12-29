@@ -1198,7 +1198,10 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
     if([self.original respondsToSelector:_cmd])[self.original tableView:table willDisplayCell:cell forRowAtIndexPath:path];
     NSNumber *expected=self.mapping[path];
     if(expected && !MCDMyRawMatches(cell,expected.unsignedIntegerValue))self.invalid=YES;
-    if([self validForCallbacks:table])MCDPreDisplayMyCell(table.window,table,cell,path);
+    if(table==self.table&&table.delegate==self&&table.dataSource==self.source&&
+       self.mineRoot&&self.mineContainer==self.tabs.viewControllers.lastObject&&
+       self.tabs.selectedIndex==self.tabs.viewControllers.count-1&&MCDInside(table,self.mineRoot.viewIfLoaded))
+        MCDPreDisplayMyCell(table.window,table,cell,path);
 }
 @end
 static MCDLab14MyDelegate *MCDMyDelegate;
@@ -1224,15 +1227,31 @@ static BOOL MCDMyVisualEligible(UITableView *table,NSUInteger kind,UIView *v) {
 static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *cell,NSIndexPath *path){
     if(!w||!table||!cell||!path||!MCDMyEnabled.count||MCDArmed||MCDKeyboard||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    if(MCDPairExpanded&&MCDPairCell==cell)return; // validated V24 wide card is untouched
+    if(MCDPairExpanded&&MCDPairCell==cell){
+        // Preserve a still-matched V24 wide card; undo owned transforms if
+        // UIKit recycled this very cell for a different row/content.
+        if([MCDPairPath isEqual:path]&&MCDPairHasName(MCDPairExpanded,MCDPairExpandedKind)&&
+           MCDPairHasName(MCDPairHidden,MCDPairExpandedKind==3?4:3))return;
+        MCDRestoreMyPair();
+    }
     if(!MCDMyHidden)MCDMyHidden=[NSMapTable weakToStrongObjectsMapTable];
     NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
     NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
     NSNumber *expected=MCDMyDelegate.mapping[path];
     if(MCDMyDelegate&&[MCDMyDelegate validForCallbacks:table]&&expected&&
-       [MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawMatches(cell,expected.unsignedIntegerValue))
+       [MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawMatches(cell,expected.unsignedIntegerValue)&&CGRectGetHeight(cell.bounds)<=2.0)
         targets[expected]=cell.contentView;
-    else MCDMyCards(w,cell,targets,ambiguous);
+    else if(CGRectGetHeight(cell.bounds)>2.0)MCDMyCards(w,cell,targets,ambiguous);
+    // Restore only records owned by this reused cell whose current
+    // verified path/identity/setting has changed. No data-source query.
+    for(UIView *v in MCDMyHidden.keyEnumerator.allObjects){
+        MCDLab13HiddenRecord *record=[MCDHiddenRecords objectForKey:v];NSNumber *kind=[MCDMyHidden objectForKey:v];
+        if(record.cell!=cell&&MCDCell(v)!=cell)continue;
+        if(!kind||![MCDMyEnabled containsIndex:kind.unsignedIntegerValue]||
+           ![record.path isEqual:path]||record.table!=table||targets[kind]!=v){
+            MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];
+        }
+    }
     [targets enumerateKeysAndObjectsUsingBlock:^(NSNumber *kind,UIView *v,__unused BOOL *stop){
         if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue]&&MCDVisualHideAtPath(v,cell,table,path))
             [MCDMyHidden setObject:kind forKey:v];
