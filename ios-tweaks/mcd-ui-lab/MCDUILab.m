@@ -1290,14 +1290,19 @@ static UIControl *MCDIndependentMine(UIWindow *w, UIViewController *top) {
        CGRectIsEmpty(f)||!CGRectContainsRect(CGRectInset(b,-2,-2),f))return nil;
     CGPoint point=CGPointMake(CGRectGetMidX(f),CGRectGetMidY(f));
     UIControl *matched=nil;
+    CGFloat rightmost=-CGFLOAT_MAX;
     for(UIView *c in bar.subviews){
         if(![NSStringFromClass(c.class) isEqualToString:@"UITabBarButton"]||![c isKindOfClass:UIControl.class]||
-           !MCDLive(c,w)||!c.userInteractionEnabled||![(UIControl *)c isEnabled])continue;
+           !MCDLive(c,w))continue;
         CGRect g=MCDRect(c,w);
-        if(!CGRectContainsPoint(g,point)||fabs(CGRectGetMidX(g)-point.x)>5)continue;
+        if(CGRectIsEmpty(g))continue;
+        rightmost=MAX(rightmost,CGRectGetMidX(g));
+        if(!c.userInteractionEnabled||![(UIControl *)c isEnabled]||
+           !CGRectContainsPoint(g,point)||fabs(CGRectGetMidX(g)-point.x)>5)continue;
         if(matched)return nil;matched=(UIControl *)c;
     }
-    if(!matched||!MCDInside([w hitTest:point withEvent:nil],matched))return nil;
+    if(!matched||fabs(CGRectGetMidX(MCDRect(matched,w))-rightmost)>1 ||
+       !MCDInside([w hitTest:point withEvent:nil],matched))return nil;
     return matched;
 }
 static BOOL MCDMenuPending=NO;
