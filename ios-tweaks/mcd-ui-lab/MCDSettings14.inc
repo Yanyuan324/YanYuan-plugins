@@ -32,14 +32,14 @@ static void MCDSuspendAll(void){
 }
 static void MCDResetAll(void){
     MCDMarketingEnabled=NO;MCDYellowEnabled=NO;MCDShortcutsEnabled=NO;MCDTwoTabEnabled=NO;MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";
-    MCDGlassEnabled=NO;MCDStandaloneEnabled=NO;MCDStandaloneFailed=NO;MCDStandaloneFinding=@"未开启";MCDBadgeShowcaseEnabled=NO;MCDSkinEnabled=NO;MCDSkinCapturePending=NO;
+    MCDGlassEnabled=NO;MCDStandaloneEnabled=NO;MCDStandaloneFailed=NO;MCDStandalonePreflightFailures=0;MCDStandaloneFinding=@"未开启";MCDBadgeShowcaseEnabled=NO;MCDSkinEnabled=NO;MCDSkinCapturePending=NO;
     [MCDMyEnabled removeAllIndexes];MCDSuspendAll();MCDSavePreferences();MCDLastFinding=@"已还原";MCDTabFinding=@"未开启";MCDGlassFinding=@"未开启";MCDHomeStatus=@"已全部还原";
 }
 @interface MCDLab14Settings : UITableViewController
 @end
 @implementation MCDLab14Settings
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"麦当劳 UI 实验 19：底栏回退与即时收起";
+    [super viewDidLoad];self.title=@"麦当劳 UI 实验 20：共享槽位与独立承载";
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeSettings)];
     self.tableView.rowHeight=52;
 }
@@ -62,11 +62,11 @@ static void MCDResetAll(void){
     if(tag==1){MCDShortcutsEnabled=on;if(!on)MCDRestoreShortcuts();}
     else if(tag==2){MCDMarketingEnabled=on;if(!on&&MCDMarketingApplied){MCDVisualRestore(MCDMarketingContent);MCDMarketingApplied=NO;}}
     else if(tag==3){MCDYellowEnabled=on;if(!on&&MCDYellowApplied){MCDVisualRestore(MCDYellowContent);MCDYellowApplied=NO;}}
-    else if(tag==4){if(MCDStandaloneEnabled){MCDRestoreStandalone();MCDStandaloneFailed=NO;MCDStandaloneFinding=@"等待重新排列";}MCDTwoTabEnabled=on;if(!on){MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";MCDRestoreTabs();MCDTabFinding=@"未开启";}[self.tableView reloadData];}
+    else if(tag==4){if(MCDStandaloneEnabled){MCDRestoreStandalone();MCDStandaloneFailed=NO;MCDStandalonePreflightFailures=0;MCDStandaloneFinding=@"等待重新排列";}MCDTwoTabEnabled=on;if(!on){MCDTabBalanceEnabled=NO;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";MCDRestoreTabs();MCDTabFinding=@"未开启";}[self.tableView reloadData];}
     else if(tag==5){MCDTabBalanceEnabled=on;MCDTabBalanceFailed=NO;MCDTabCompactPreferred=NO;MCDTabBalanceDetail=@"";if(on)MCDTwoTabEnabled=YES;MCDRestoreTabs();[self.tableView reloadData];}
     else if(tag==6){MCDBadgeShowcaseEnabled=on&&MCDBadgeEligible();if(!MCDBadgeShowcaseEnabled)MCDRestoreBadgePreview();else MCDLoadBadgeCache();control.on=MCDBadgeShowcaseEnabled;}
     else if(tag==7){MCDGlassEnabled=on;if(!on){MCDRestoreGlass();MCDGlassFinding=@"未开启";}}
-    else if(tag==9){MCDStandaloneEnabled=on;MCDStandaloneFailed=NO;MCDStandaloneFinding=on?@"等待主页验证":@"未开启";if(!on)MCDRestoreStandalone();[self.tableView reloadData];}
+    else if(tag==9){MCDStandaloneEnabled=on;MCDStandaloneFailed=NO;MCDStandalonePreflightFailures=0;MCDStandaloneFinding=on?@"等待主页验证":@"未开启";if(!on)MCDRestoreStandalone();[self.tableView reloadData];}
     else if(tag==8){MCDSkinEnabled=on;if(!on){MCDSkinCapturePending=NO;MCDRestoreSkin();}}
     else if(tag>=100&&tag<=117){
         if(!MCDMyEnabled)MCDMyEnabled=[NSMutableIndexSet indexSet];NSUInteger kind=(NSUInteger)(tag-100);
@@ -81,8 +81,8 @@ static void MCDResetAll(void){
     MCDSavePreferences();
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path{
-    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD19"];
-    if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD19"];
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD20"];
+    if(!cell)cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD20"];
     cell.textLabel.textColor=UIColor.labelColor;cell.textLabel.font=[UIFont systemFontOfSize:16];cell.accessoryView=nil;
     cell.selectionStyle=UITableViewCellSelectionStyleNone;cell.accessoryType=UITableViewCellAccessoryNone;
     NSString *title=nil;BOOL on=NO;NSInteger tag=0;

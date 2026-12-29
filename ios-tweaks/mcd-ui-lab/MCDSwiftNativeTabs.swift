@@ -14,11 +14,18 @@ private final class MCDNativeTabState: ObservableObject {
     }
     let items: [Item]
     @Published var selection: Int
+    @Published private(set) var glassFallback = false
+    var glassFrames: [Int: CGRect] = [:]
     private let selectAction: (Int) -> Void
     init(items: [Item], selected: Int, selectAction: @escaping (Int) -> Void) {
         self.items = items
         self.selection = selected
         self.selectAction = selectAction
+    }
+    func activateGlassFallback() {
+        guard !glassFallback else { return }
+        glassFrames = [:]
+        glassFallback = true
     }
     func request(_ index: Int) {
         guard items.contains(where: { $0.id == index }) else { return }
@@ -31,29 +38,91 @@ private final class MCDNativeTabState: ObservableObject {
 }
 
 @available(iOS 26.0, *)
-private struct MCDNativeTabsView: View {
-    @ObservedObject var model: MCDNativeTabState
-    var body: some View {
-        TabView(selection: Binding(get: { model.selection }, set: { model.request($0) })) {
-            ForEach(model.items) { item in
-                Color.clear
-                    .ignoresSafeArea()
-                    .tabItem { Label(item.title, systemImage: item.symbol) }
-                    .tag(item.id)
-                    .toolbar(.visible, for: .tabBar)
-            }
-        }
-        .toolbar(.visible, for: .tabBar)
-        .background(Color.clear)
+private struct MCDGlassFramesKey: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
 
+@available(iOS 26.0, *)
+private struct MCDGlassTabsView: View {
+    @ObservedObject var model: MCDNativeTabState
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(0, proxy.size.width - 24)
+            let height: CGFloat = 58
+            HStack(spacing: 0) {
+                ForEach(model.items) { item in
+                    Button {
+                        model.request(item.id)
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: item.symbol)
+                                .font(.system(size: 21, weight: .semibold))
+                            Text(item.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1).minimumScaleFactor(0.6)
+                        }
+                        .foregroundStyle(model.selection == item.id ? Color(red: 0.65, green: 0.39, blue: 0.02) : Color.primary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .background(model.selection == item.id ? Color.primary.opacity(0.075) : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.title)
+                    .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
+                    .frame(width: max(0, (width - 8) / CGFloat(model.items.count)), height: height - 8)
+                    .background {
+                        GeometryReader { child in
+                            Color.clear.preference(key: MCDGlassFramesKey.self,
+                                value: [item.id: child.frame(in: .named("MCDGlassTabSurface"))])
+                        }
+                    }
+                }
+            }
+            .padding(4)
+            .glassEffect(.regular.interactive(true), in: Capsule())
+            .frame(width: width, height: height)
+            .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+        }
+        .coordinateSpace(name: "MCDGlassTabSurface")
+        .onPreferenceChange(MCDGlassFramesKey.self) { model.glassFrames = $0 }
+        .animation(.easeInOut(duration: 0.22), value: model.selection)
+    }
+}
+
+@available(iOS 26.0, *)
+private struct MCDNativeTabsView: View {
+    @ObservedObject var model: MCDNativeTabState
+    var body: some View {
+        if model.glassFallback {
+            MCDGlassTabsView(model: model)
+        } else {
+            TabView(selection: Binding(get: { model.selection }, set: { model.request($0) })) {
+                ForEach(model.items) { item in
+                    Color.clear
+                        .ignoresSafeArea()
+                        .tabItem { Label(item.title, systemImage: item.symbol) }
+                        .tag(item.id)
+                        .toolbar(.visible, for: .tabBar)
+                }
+            }
+            .toolbar(.visible, for: .tabBar)
+            .background(Color.clear)
+        }
+    }
+}
 // Only let UIKit dispatch touches inside SwiftUI's actual native tab bar.
 // The rest of the hosting view is transparent and touch-through.
 @available(iOS 26.0, *)
 private final class MCDNativeTabsPassthroughView: UIControl {
     weak var owner: MCDSwiftNativeTabsHost?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let owner, owner.isGlassFallback() {
+            guard let frames = owner.glassButtonFrames(), frames.contains(where: { $0.cgRectValue.contains(point) }) else { return nil }
+            return super.hitTest(point, with: event)
+        }
         guard let tabBar = owner?.nativeTabBarView(), tabBar.window === window,
               !tabBar.isHidden, tabBar.alpha > 0.05 else { return nil }
         let rect = tabBar.convert(tabBar.bounds, to: self)
@@ -111,9 +180,32 @@ final class MCDSwiftNativeTabsHost: UIViewController {
     @objc(setSelectedIndex:)
     func setSelectedIndex(_ index: Int) { model.update(index) }
 
+    @objc(activateGlassFallback)
+    func activateGlassFallback() { model.activateGlassFallback() }
+
+    @objc(isGlassFallback)
+    func isGlassFallback() -> Bool { model.glassFallback }
+
+    @objc(glassButtonFrames)
+    func glassButtonFrames() -> [NSValue]? {
+        guard model.glassFallback, viewIfLoaded?.window != nil,
+              let root = hosting?.viewIfLoaded, model.glassFrames.count == model.items.count else { return nil }
+        var frames: [NSValue] = []
+        var last = -CGFloat.greatestFiniteMagnitude
+        for item in model.items {
+            guard let frame = model.glassFrames[item.id] else { return nil }
+            let rect = root.convert(frame, to: view)
+            guard rect.width >= 44, rect.height >= 44, rect.minX >= last - 1,
+                  view.bounds.insetBy(dx: -1, dy: -1).contains(rect) else { return nil }
+            last = rect.maxX
+            frames.append(NSValue(cgRect: rect))
+        }
+        return frames
+    }
+
     @objc(nativeTabBarView)
     func nativeTabBarView() -> UITabBar? {
-        guard let root = hosting?.viewIfLoaded else { return nil }
+        guard !model.glassFallback, let root = hosting?.viewIfLoaded else { return nil }
         var bars: [UITabBar] = []
         var budget = 1500
         func visit(_ view: UIView, _ depth: Int) {

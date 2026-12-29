@@ -1341,6 +1341,7 @@ static void MCDDetachMine(void) {
 }
 static void MCDRefreshBinding(void);
 static BOOL MCDStandaloneEnabled=NO,MCDStandaloneFailed=NO;
+static NSUInteger MCDStandalonePreflightFailures=0;
 static NSString *MCDStandaloneFinding=@"未开启";
 static void MCDRestoreStandalone(void);
 static BOOL MCDStandaloneContext(UIWindow *w,UIViewController *top);
