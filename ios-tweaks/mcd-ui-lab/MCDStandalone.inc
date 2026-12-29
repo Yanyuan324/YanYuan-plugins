@@ -52,29 +52,12 @@ static BOOL MCDStandaloneNativeGone(UITabBarController *tabs, UIWindow *w) {
 + (UIViewController *)createWithTitles:(NSArray<NSString *> *)titles symbols:(NSArray<NSString *> *)symbols indexes:(NSArray<NSNumber *> *)indexes selected:(NSInteger)selected onSelect:(void (^)(NSInteger))onSelect;
 - (void)setSelectedIndex:(NSInteger)index;
 - (void)setSettingsAction:(void (^)(void))action;
-- (void)setNativeIcon:(UIImage *)image forIndex:(NSInteger)index;
 - (UITabBar *)nativeTabBarView;
 - (void)activateGlassFallback;
 - (BOOL)isGlassFallback;
 - (NSArray<NSValue *> *)glassButtonFrames;
 @end
 static UIViewController<MCDSwiftNativeTabsBridge> *MCDStandaloneHost;
-// Original icon artwork is captured only from the verified visual tab slot.
-// Weak source bindings never keep an old app view or controller alive.
-@interface MCDLab24IconRecord : NSObject
-@property(nonatomic,weak) UIView *visual;
-@property(nonatomic,weak) UITabBarItem *item;
-@property(nonatomic) NSUInteger index;
-@property(nonatomic) MCDTabKind kind;
-@property(nonatomic,strong) NSData *signature;
-@property(nonatomic,strong) UIImage *image;
-@end
-@implementation MCDLab24IconRecord
-@end
-static NSArray<MCDLab24IconRecord *> *MCDStandaloneArtwork;
-static NSInteger MCDStandaloneArtworkSelection=NSNotFound;
-static NSString *MCDStandaloneArtworkFinding=@"原图等待采集";
-
 static BOOL MCDStandalonePending=NO,MCDStandaloneHostAppeared=NO;
 static NSUInteger MCDStandaloneGeneration=0;
 static UITabBar *MCDStandaloneSwiftBar(void){return [MCDStandaloneHost nativeTabBarView];}
@@ -249,7 +232,7 @@ static void MCDRestoreStandalone(void) {
     [MCDStandalonePanel removeFromSuperview];
     if(host&&MCDStandaloneHostAppeared)[host endAppearanceTransition];
     MCDStandaloneHostAppeared=NO;
-    MCDStandaloneHost=nil;MCDStandalonePanel=nil;MCDStandaloneIndexes=nil;MCDStandaloneTitles=nil;MCDStandaloneArtwork=nil;MCDStandaloneArtworkSelection=NSNotFound;MCDStandaloneArtworkFinding=@"原图等待采集";
+    MCDStandaloneHost=nil;MCDStandalonePanel=nil;MCDStandaloneIndexes=nil;MCDStandaloneTitles=nil;
     if(tabs&&MCDStandaloneOwnsInsets){
         UIEdgeInsets current=tabs.additionalSafeAreaInsets;
         if(fabs(current.bottom-MCDStandaloneAppliedInsets.bottom)<0.5){
@@ -281,106 +264,8 @@ static CGRect MCDStandaloneFrame(UIWindow *w,UIView *host) {
 static NSString *MCDStandaloneSymbol(MCDTabKind kind){
     switch(kind){case MCD_HOME:return @"house";case MCD_MINE:return @"person";case MCD_DRAW:return @"ticket";case MCD_GOLD:return @"creditcard";case MCD_MALL:return @"bag";default:return @"circle";}
 }
-// Query the exact ordinary UIView box and unique centered square from
-// the recorded native hierarchy (32pt animation or 64pt campaign artwork).
-// Do not call private animation selectors, reparent a live icon, or make the
-// old tab bar visible to capture it.
-static UIView *MCDStandaloneIconView(UIView *visual,MCDTabKind expected){
-    if(!visual||!mcd_item_class(NSStringFromClass(visual.class).UTF8String)||visual.userInteractionEnabled)return nil;
-    UIView *found=nil;
-    for(UIView *box in visual.subviews){
-        if(![box isMemberOfClass:UIView.class]||box.userInteractionEnabled)continue;
-        NSUInteger labelCount=0;MCDTabKind actual=MCD_UNKNOWN;
-        for(UIView *child in box.subviews)if([child isMemberOfClass:UILabel.class]){labelCount++;actual=MCDKind(MCDTitle(child));}
-        // Dynamic image-only promotion may lack a readable label. Ends
-        // and known labels must not silently change their identity.
-        if(expected==MCD_HOME||expected==MCD_MINE){if(labelCount!=1||actual!=expected)continue;}
-        else if(actual!=MCD_UNKNOWN&&(mcd_keep(actual)||(expected!=MCD_UNKNOWN&&actual!=expected)))continue;
-        for(UIView *icon in box.subviews){
-            CGRect f=icon.frame;CGFloat width=CGRectGetWidth(icon.bounds),height=CGRectGetHeight(icon.bounds);
-            if([icon isKindOfClass:UILabel.class]||[icon isKindOfClass:UIControl.class]||icon.hidden||icon.alpha<.05||
-               !mcd_original_icon_geometry(width,height,CGRectGetMidX(f)-CGRectGetMidX(box.bounds),CGRectGetMinY(f)-CGRectGetMinY(box.bounds)))continue;
-            if(found)return nil;found=icon;
-        }
-    }
-    return found;
-}
-static BOOL MCDStandaloneUsableArtwork(UIImage *img){
-    CGImageRef cg=img.CGImage;if(!cg||img.size.width<1||img.size.height<1)return NO;
-    // Only inspect a 16x16 miniature of this exact icon to reject blank or
-    // opaque solid captures; no window/screen or account pixels are read.
-    unsigned char pixels[16*16*4]={0};CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx=CGBitmapContextCreate(pixels,16,16,8,16*4,color,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(color);if(!ctx)return NO;
-    CGContextDrawImage(ctx,CGRectMake(0,0,16,16),cg);CGContextRelease(ctx);
-    NSUInteger visible=0,clear=0;unsigned first=0;BOOL haveFirst=NO,variation=NO;
-    for(NSUInteger i=0;i<256;i++){
-        unsigned char *p=pixels+i*4;if(p[3]<12){clear++;continue;}
-        visible++;unsigned packed=((unsigned)p[0]<<24)|((unsigned)p[1]<<16)|((unsigned)p[2]<<8)|p[3];
-        if(!haveFirst){first=packed;haveFirst=YES;}else if(packed!=first)variation=YES;
-    }
-    return visible>=5&&(variation||clear>=5);
-}
-static UIImage *MCDStandaloneRenderArtwork(UIView *view,BOOL presentation){
-    if(!view||CGRectIsEmpty(view.bounds))return nil;
-    CALayer *layer=presentation?(view.layer.presentationLayer?:view.layer):view.layer;
-    if(layer.hidden||layer.opacity<.05)return nil;
-    UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];format.opaque=NO;format.scale=2;
-    UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:view.bounds.size format:format];
-    UIImage *image=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context){
-        CGContextTranslateCTM(context.CGContext,-layer.bounds.origin.x,-layer.bounds.origin.y);[layer renderInContext:context.CGContext];
-    }];
-    if(MCDStandaloneUsableArtwork(image))return image;
-    return presentation&&layer!=view.layer?MCDStandaloneRenderArtwork(view,NO):nil;
-}
-static void MCDStandaloneSendArtwork(MCDLab24IconRecord *record,UIImage *image){
-    if(!record||!image||!MCDStandaloneHost)return;
-    NSData *signature=UIImagePNGRepresentation(image);
-    if(!signature.length||[signature isEqualToData:record.signature])return;
-    record.signature=signature;record.image=image;
-    [MCDStandaloneHost setNativeIcon:[image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forIndex:(NSInteger)record.index];
-}
-static void MCDStandaloneArtworkStatus(void){
-    NSUInteger count=0;for(MCDLab24IconRecord *r in MCDStandaloneArtwork)if(r.image)count++;
-    MCDStandaloneArtworkFinding=[NSString stringWithFormat:@"原生图标 %lu/%lu（未匹配使用系统图标）",(unsigned long)count,(unsigned long)MCDStandaloneIndexes.count];
-}
-static void MCDStandaloneRefreshArtwork(UITabBarController *tabs,BOOL presentation,NSInteger first,NSInteger second){
-    if(!tabs||!MCDStandaloneHost||!MCDStandaloneModel(tabs)||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    for(MCDLab24IconRecord *r in MCDStandaloneArtwork){
-        if(first!=NSNotFound&&(NSInteger)r.index!=first&&(NSInteger)r.index!=second)continue;
-        if(r.index>=tabs.viewControllers.count||tabs.viewControllers[r.index].tabBarItem!=r.item)continue;
-        UIView *source=r.visual;
-        UIImage *image=source.superview==tabs.tabBar?MCDStandaloneRenderArtwork(MCDStandaloneIconView(source,r.kind),presentation):nil;
-        // Public UITabBarItem images are the fallback for a detached or
-        // non-renderable animation view. Never use remote assets or guessed art.
-        if(!image&&!r.image){
-            UIImage *itemImage=tabs.selectedIndex==r.index?(r.item.selectedImage?:r.item.image):r.item.image;
-            if(MCDStandaloneUsableArtwork(itemImage))image=itemImage;
-        }
-        if(image)MCDStandaloneSendArtwork(r,image);
-    }
-    MCDStandaloneArtworkStatus();
-}
 static void MCDStandaloneSelection(UITabBarController *tabs) {
-    if(!tabs||!MCDStandaloneHost)return;
-    [MCDStandaloneHost setSelectedIndex:tabs.selectedIndex];
-    if(MCDStandaloneArtworkSelection!=(NSInteger)tabs.selectedIndex){
-        NSInteger previous=MCDStandaloneArtworkSelection;MCDStandaloneArtworkSelection=(NSInteger)tabs.selectedIndex;
-        MCDStandaloneRefreshArtwork(tabs,YES,previous,(NSInteger)tabs.selectedIndex);
-    }
-}
-// A bounded burst follows only a verified native selection. If the original
-// animation still runs while hidden, sample its presentation layers; if not,
-// the host's selection spring still provides feedback. Never force playback.
-static void MCDStandaloneArtworkBurst(NSUInteger generation,NSInteger previous,NSInteger selected){
-    for(NSNumber *delay in @[@60,@140,@220,@320,@450,@600]){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay.longLongValue*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-            if(generation!=MCDStandaloneGeneration||!MCDStandalonePanel||MCDStandalonePending)return;
-            UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
-            if(!MCDStandaloneSafeRoot(w,top)||MCDStandaloneOwner.selectedIndex!=(NSUInteger)selected)return;
-            MCDStandaloneRefreshArtwork(MCDStandaloneOwner,YES,previous,selected);
-        });
-    }
+    if(tabs&&MCDStandaloneHost)[MCDStandaloneHost setSelectedIndex:tabs.selectedIndex];
 }
 static void MCDStandaloneFail(NSString *reason){
     MCDRestoreStandalone();MCDStandaloneFailed=YES;MCDStandaloneFinding=reason;
@@ -471,7 +356,6 @@ static void MCDStandaloneHandleSelection(NSInteger index){
     }
     UIViewController *target=MCDStandaloneControllers[(NSUInteger)index],*before=tabs.selectedViewController;
     if(before==target||!target.tabBarItem.enabled||!MCDStandaloneDelegateSupported(tabs)){MCDStandaloneSelection(tabs);return;}
-    NSInteger previous=(NSInteger)tabs.selectedIndex;
     id<UITabBarControllerDelegate> delegate=tabs.delegate;MCDStandaloneApplying=YES;
     BOOL allowed=![delegate respondsToSelector:@selector(tabBarController:shouldSelectViewController:)]||
         [delegate tabBarController:tabs shouldSelectViewController:target];
@@ -483,7 +367,6 @@ static void MCDStandaloneHandleSelection(NSInteger index){
     MCDStandaloneSelection(tabs);
     if(!MCDStandaloneNativeGone(tabs,w))MCDStandalonePanel.hidden=YES;
     NSUInteger g=++MCDStandaloneGeneration;
-    if(tabs.selectedIndex==(NSUInteger)index&&previous!=index)MCDStandaloneArtworkBurst(g,previous,index);
     // If the new root has already finished its transition, apply its UI
     // before the current event returns. The normal pass rejects an unstable
     // presenter; a main-queue pass handles a root that attaches slightly later.
@@ -501,7 +384,7 @@ static NSString *MCDStandaloneOriginalTitle(UIView *item,UIWindow *w){
         }
     return result;
 }
-static NSArray<NSString *> *MCDStandaloneVerifiedEndpoints(UIWindow *w,UITabBarController *tabs,NSArray<UIView *> **visualsOut){
+static NSArray<NSString *> *MCDStandaloneVerifiedEndpoints(UIWindow *w,UITabBarController *tabs){
     UITabBar *bar=tabs.tabBar;NSUInteger n=tabs.viewControllers.count;
     if((n!=4&&n!=5)||bar.items.count!=n||!MCDLive(bar,w))return nil;
     for(NSUInteger i=0;i<n;i++)if(tabs.viewControllers[i].tabBarItem!=bar.items[i])return nil;
@@ -542,15 +425,15 @@ static NSArray<NSString *> *MCDStandaloneVerifiedEndpoints(UIWindow *w,UITabBarC
         if(MCDKind(title)!=(i==0?MCD_HOME:MCD_MINE))title=i==0?@"首页":@"我的";
         [titles addObject:title];
     }
-    if(visualsOut)*visualsOut=visuals;return titles;
+    return titles;
 }
-static NSArray<NSString *> *MCDStandaloneInitial(UIWindow *w,UIViewController *top,UITabBarController *tabs,NSArray<UIView *> **visualsOut) {
+static NSArray<NSString *> *MCDStandaloneInitial(UIWindow *w,UIViewController *top,UITabBarController *tabs) {
     UITabBar *bar=tabs.tabBar;NSUInteger n=tabs.viewControllers.count;
     if((n!=4&&n!=5)||bar.items.count!=n)return nil;
     // Exact same row that V19 uses for working native simplification. It
     // validates controller/item identities, slot geometry, actual hit controls,
     // endpoint names, and duplicate endpoints. No second marketing-label gate.
-    if(MCDTwoTabEnabled)return MCDStandaloneVerifiedEndpoints(w,tabs,visualsOut);
+    if(MCDTwoTabEnabled)return MCDStandaloneVerifiedEndpoints(w,tabs);
     NSArray<NSArray<UIView *> *> *row=MCDActiveRow(w,top);
     if(!row||row.firstObject.count!=n||row.lastObject.count!=n)return nil;
     NSMutableArray<NSString *> *titles=[NSMutableArray array];
@@ -578,7 +461,7 @@ static NSArray<NSString *> *MCDStandaloneInitial(UIWindow *w,UIViewController *t
         [titles addObject:title];
     }
     if(titles.count!=(MCDTwoTabEnabled?2:n))return nil;
-    if(visualsOut)*visualsOut=row.firstObject;return titles;
+    return titles;
 }
 static BOOL MCDStandalonePreparedGlassHits(void){
     NSArray<NSValue *> *frames=[MCDStandaloneHost glassButtonFrames];
@@ -674,8 +557,7 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
             MCDStandaloneFailed=YES;MCDStandaloneFinding=@"原生入口或选择代理不兼容，保留原栏";return NO;
         }
         // Do not dismantle a working native compact bar on every failed trial.
-        NSArray<UIView *> *visuals=nil;
-        NSArray<NSString *> *titles=MCDStandaloneInitial(w,top,tabs,&visuals);
+        NSArray<NSString *> *titles=MCDStandaloneInitial(w,top,tabs);
         if(!titles){
             if(++MCDStandalonePreflightFailures>=6){MCDStandaloneFailed=YES;MCDStandaloneFinding=@"原生端点或完整槽位映射未通过，已回退原栏";}
             else MCDStandaloneFinding=@"等待原生槽位稳定（原栏保持可用）";
@@ -695,19 +577,11 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
         }
         UIViewController *host=[factory createWithTitles:titles symbols:symbols indexes:indexes selected:tabs.selectedIndex onSelect:^(NSInteger index){MCDStandaloneHandleSelection(index);}];
         if(!host||![host respondsToSelector:@selector(setSelectedIndex:)]||
-           ![host respondsToSelector:@selector(glassButtonFrames)]||![host respondsToSelector:@selector(isGlassFallback)]||![host respondsToSelector:@selector(activateGlassFallback)]||![host respondsToSelector:@selector(setSettingsAction:)]||![host respondsToSelector:@selector(setNativeIcon:forIndex:)]){
+           ![host respondsToSelector:@selector(glassButtonFrames)]||![host respondsToSelector:@selector(isGlassFallback)]||![host respondsToSelector:@selector(activateGlassFallback)]||![host respondsToSelector:@selector(setSettingsAction:)]){
             MCDStandaloneFail(@"SwiftUI 承载控制器验证失败");return NO;
         }
         MCDStandaloneHost=(UIViewController<MCDSwiftNativeTabsBridge> *)host;
         [MCDStandaloneHost setSettingsAction:^{MCDRequestStandaloneSettings();}];
-        NSMutableArray<MCDLab24IconRecord *> *records=[NSMutableArray array];
-        if(visuals.count==indexes.count)for(NSUInteger slot=0;slot<indexes.count;slot++){
-            NSUInteger idx=[indexes[slot] unsignedIntegerValue];
-            MCDLab24IconRecord *record=[MCDLab24IconRecord new];record.visual=visuals[slot];
-            record.item=MCDStandaloneItems[idx];record.index=idx;record.kind=MCDKind(titles[slot]);[records addObject:record];
-        }
-        MCDStandaloneArtwork=[records copy];MCDStandaloneArtworkSelection=(NSInteger)tabs.selectedIndex;
-        MCDStandaloneRefreshArtwork(tabs,NO,NSNotFound,NSNotFound);
         [MCDStandaloneHost activateGlassFallback];
         if(![host.view isKindOfClass:UIControl.class]){MCDStandaloneFail(@"SwiftUI 玻璃宿主视图不符");return NO;}
         MCDStandalonePanel=(UIControl *)host.view;MCDStandalonePanel.frame=f;

@@ -14,7 +14,13 @@ private final class MCDNativeTabState: ObservableObject {
     }
     let items: [Item]
     @Published var selection: Int
-    @Published private(set) var nativeIcons: [Int: UIImage] = [:]
+    @Published private(set) var draggingX: CGFloat?
+    @Published private(set) var dragStretch: CGFloat = 1
+    @Published private(set) var animatedIndex: Int?
+    @Published private(set) var animationStart = Date.distantPast
+    private var animationEpoch = 0
+    private var panEndedAt = Date.distantPast
+    private var settingsRequested = false
     @Published private(set) var glassFallback = false
     var glassFrames: [Int: CGRect] = [:]
     private let selectAction: (Int) -> Void
@@ -30,20 +36,44 @@ private final class MCDNativeTabState: ObservableObject {
         glassFallback = true
     }
     func request(_ index: Int) {
-        guard items.contains(where: { $0.id == index }) else { return }
+        guard items.contains(where: { $0.id == index }), draggingX == nil,
+              Date().timeIntervalSince(panEndedAt) > 0.18, !settingsRequested else { return }
         selectAction(index)
     }
     func requestSettings(_ index: Int) {
-        guard index == items.last?.id, let settingsAction else { return }
+        guard index == items.last?.id, draggingX == nil,
+              Date().timeIntervalSince(panEndedAt) > 0.18, !settingsRequested,
+              let settingsAction else { return }
+        settingsRequested = true
         settingsAction()
+        DispatchQueue.main.asyncAfter(deadline: .now()+0.8) { [weak self] in self?.settingsRequested = false }
     }
-    func setNativeIcon(_ image: UIImage, index: Int) {
-        guard items.contains(where: { $0.id == index }) else { return }
-        nativeIcons[index] = image
+    func beginOrMoveDrag(_ x: CGFloat, velocity: CGFloat) {
+        guard !settingsRequested else { return }
+        draggingX = x
+        dragStretch = 1 + min(0.20, abs(velocity) / 6000)
+    }
+    var canBeginDrag: Bool { !settingsRequested }
+    func endDrag(_ index: Int?) {
+        guard draggingX != nil else { return }
+        panEndedAt = Date()
+        draggingX = nil
+        dragStretch = 1
+        guard let index, items.contains(where: { $0.id == index }), index != selection,
+              !settingsRequested else { return }
+        selectAction(index)
     }
     func update(_ index: Int) {
         guard items.contains(where: { $0.id == index }), selection != index else { return }
         selection = index
+        animationEpoch += 1
+        let epoch = animationEpoch
+        animatedIndex = index
+        animationStart = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now()+0.68) { [weak self] in
+            guard let self, self.animationEpoch == epoch else { return }
+            self.animatedIndex = nil
+        }
     }
 }
 
@@ -55,6 +85,116 @@ private struct MCDGlassFramesKey: PreferenceKey {
     }
 }
 
+// Five newly drawn vector pictograms; no screenshots, bitmaps, native
+// animation-layer sampling or dependency on the lifetime of original views.
+// The 96-point construction grid matches the approved preview; fill is used
+// only for the selected destination. Motion is local, brief and optional.
+@available(iOS 26.0, *)
+private struct MCDBrandTabIcon: View {
+    let symbol: String
+    let selected: Bool
+    let phase: Double
+    let reduceMotion: Bool
+    private func line(_ points: [CGPoint]) -> Path {
+        Path { p in
+            guard let first = points.first else { return }
+            p.move(to: first)
+            for q in points.dropFirst() { p.addLine(to: q) }
+        }
+    }
+    private func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x:x,y:y) }
+    var body: some View {
+        Canvas { context, size in
+            var c = context
+            c.scaleBy(x: size.width/96, y: size.height/96)
+            let ink = selected ? Color(red:0.12,green:0.11,blue:0.08) : Color.primary
+            let gold = Color(red:1,green:0.74,blue:0.05)
+            let warm = Color(red:1,green:0.85,blue:0.36)
+            let inMotion = !reduceMotion && selected && phase >= 0 && phase < 1
+            let pulse: CGFloat = inMotion ? CGFloat(sin(Double.pi * phase)) : 0
+            let stroke = StrokeStyle(lineWidth: 4.8, lineCap: .round, lineJoin: .round)
+            func outline(_ path: Path, _ color: Color? = nil, width: CGFloat = 4.8) {
+                c.stroke(path, with: .color(color ?? ink), style: StrokeStyle(lineWidth:width,lineCap:.round,lineJoin:.round))
+            }
+            func fillSelected(_ path: Path, color: Color = warm) {
+                if selected { c.fill(path, with:.color(color)) }
+            }
+            switch symbol {
+            case "house":
+                let house = Path { p in
+                    p.move(to:point(22,40));p.addLine(to:point(48,18));p.addLine(to:point(74,40))
+                    p.addLine(to:point(74,80));p.addLine(to:point(22,80));p.closeSubpath()
+                }
+                fillSelected(house)
+                outline(line([point(13,44),point(48,14),point(83,44)]))
+                outline(line([point(23,38),point(23,80),point(73,80),point(73,38)]))
+                let arches=Path { p in
+                    p.move(to:point(35,68));p.addCurve(to:point(48,68),control1:point(35,36),control2:point(47,36))
+                    p.addCurve(to:point(61,68),control1:point(49,36),control2:point(61,36))
+                }
+                outline(arches,selected ? Color(red:0.78,green:0.43,blue:0.03) : ink,width:5)
+                if inMotion {
+                    for direction in [CGFloat(-1), CGFloat(1)] {
+                        outline(line([point(48+direction*29,20),point(48+direction*(34+4*pulse),13)]),gold.opacity(Double(pulse)),width:2.6)
+                    }
+                }
+            case "ticket":
+                let back=Path(ellipseIn:CGRect(x:13,y:46,width:49,height:32))
+                fillSelected(back);outline(back)
+                let front=Path(ellipseIn:CGRect(x:11,y:33,width:51,height:33))
+                fillSelected(front);outline(front)
+                var coin = c
+                coin.translateBy(x:66,y:44);coin.rotate(by:.degrees(-24))
+                let flip: CGFloat = inMotion ? max(0.20,CGFloat(abs(cos(2*Double.pi*phase)))) : 1
+                coin.scaleBy(x:flip,y:1);coin.translateBy(x:-66,y:-44)
+                let oval=Path(ellipseIn:CGRect(x:51,y:16,width:30,height:56))
+                if selected { coin.fill(oval,with:.color(warm)) }
+                coin.stroke(oval,with:.color(ink),style:stroke)
+                if selected { coin.stroke(line([point(66,25),point(66,62)]),with:.color(gold),style:StrokeStyle(lineWidth:3,lineCap:.round)) }
+            case "creditcard":
+                let card=Path(roundedRect:CGRect(x:13,y:22,width:70,height:52),cornerRadius:9)
+                fillSelected(card,color:gold);outline(card)
+                outline(line([point(16,35),point(80,35)]),ink,width:4)
+                let chip=Path(roundedRect:CGRect(x:23,y:44,width:17,height:11),cornerRadius:3)
+                fillSelected(chip);outline(chip,width:3)
+                outline(line([point(53,62),point(72,62)]),ink,width:3)
+                if inMotion {
+                    var shine=c;shine.clip(to:card)
+                    let x=14+70*CGFloat(phase)
+                    let stripe=Path { p in
+                        p.move(to:point(x-9,23));p.addLine(to:point(x+6,23));p.addLine(to:point(x+21,73));p.addLine(to:point(x+6,73));p.closeSubpath()
+                    }
+                    shine.fill(stripe,with:.color(Color.white.opacity(0.44)))
+                }
+            case "bag":
+                let bag=Path(roundedRect:CGRect(x:20,y:34,width:57,height:49),cornerRadius:8)
+                fillSelected(bag);outline(bag)
+                let lift=6*pulse
+                let handle=Path { p in
+                    p.move(to:point(34,36));p.addCurve(to:point(62,36),control1:point(34,8-lift),control2:point(62,8-lift))
+                }
+                outline(handle,width:4)
+                let smile=Path { p in p.move(to:point(35,53));p.addCurve(to:point(63,53),control1:point(40,65),control2:point(57,65)) }
+                outline(smile,selected ? Color(red:0.68,green:0.4,blue:0.02) : ink,width:3)
+            case "person":
+                let head=Path(ellipseIn:CGRect(x:32,y:13,width:32,height:33))
+                fillSelected(head);outline(head)
+                let shoulders=Path { p in
+                    p.move(to:point(16,76));p.addCurve(to:point(80,76),control1:point(16,52),control2:point(80,52))
+                    p.addLine(to:point(80,82));p.addLine(to:point(16,82));p.closeSubpath()
+                }
+                fillSelected(shoulders);outline(shoulders)
+                if inMotion { c.fill(Path(ellipseIn:CGRect(x:36,y:17,width:24,height:23)),with:.color(Color.white.opacity(0.28*Double(pulse)))) }
+            default:
+                let badge=Path(roundedRect:CGRect(x:22,y:22,width:52,height:52),cornerRadius:14)
+                fillSelected(badge);outline(badge)
+                outline(line([point(34,48),point(62,48)]))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 @available(iOS 26.0, *)
 private struct MCDGlassTabsView: View {
     @ObservedObject var model: MCDNativeTabState
@@ -63,22 +203,12 @@ private struct MCDGlassTabsView: View {
     private func label(_ item: MCDNativeTabState.Item) -> some View {
         let selected = model.selection == item.id
         return VStack(spacing: 2) {
-            Group {
-                if let artwork = model.nativeIcons[item.id] {
-                    Image(uiImage: artwork)
-                        .renderingMode(.original)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    Image(systemName: item.symbol)
-                        .font(.system(size: 23, weight: .medium))
-                        .symbolVariant(selected ? .fill : .none)
-                        .foregroundStyle(Color.primary)
-                }
+            TimelineView(.animation(minimumInterval: 1/60, paused: reduceMotion || model.animatedIndex != item.id)) { timeline in
+                let phase = model.animatedIndex == item.id ? min(1, max(0,timeline.date.timeIntervalSince(model.animationStart)/0.62)) : 2
+                MCDBrandTabIcon(symbol:item.symbol,selected:selected,phase:phase,reduceMotion:reduceMotion)
+                    .scaleEffect(!reduceMotion && selected && phase < 1 ? 1+CGFloat(0.08*sin(Double.pi*phase)) : 1)
             }
             .frame(width: 32, height: 32)
-            .scaleEffect(selected && !reduceMotion ? 1.035 : 1.0)
-            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.70), value: selected)
             Text(item.title)
                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
                 .foregroundStyle(selected ? Color.primary : Color.secondary)
@@ -119,14 +249,21 @@ private struct MCDGlassTabsView: View {
             let height: CGFloat = 64
             let slotWidth = max(0, (width - 8) / CGFloat(model.items.count))
             let selectedSlot = model.items.firstIndex(where: { $0.id == model.selection }) ?? 0
+            let activeDrag = model.draggingX != nil
+            let selectedCenter = 4 + slotWidth * (CGFloat(selectedSlot)+0.5)
+            let localDrag = (model.draggingX ?? 0) - (proxy.size.width-width)/2
+            let center = activeDrag ? max(4+slotWidth/2,min(width-4-slotWidth/2,localDrag)) : selectedCenter
+            let pillWidth = max(0,min(width-12,(slotWidth-4)*(activeDrag && !reduceMotion ? model.dragStretch : 1)))
+            let pillX = max(5,min(width-pillWidth-5,center-pillWidth/2))
             ZStack(alignment: .leading) {
                 // One material for the entire navigation surface; a single
                 // moving selection indicator, not a second layer of glass.
                 Capsule()
                     .fill(Color.primary.opacity(reduceTransparency ? 0.17 : 0.09))
-                    .frame(width: max(0, slotWidth - 4), height: height - 10)
-                    .offset(x: 6 + slotWidth * CGFloat(selectedSlot))
-                    .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: model.selection)
+                    .frame(width: pillWidth, height: height - 10)
+                    .offset(x: pillX)
+                    .animation(reduceMotion || activeDrag ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: model.selection)
+                    .animation(reduceMotion || activeDrag ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: activeDrag)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 HStack(spacing: 0) {
@@ -194,7 +331,7 @@ private final class MCDNativeTabsPassthroughView: UIControl {
 @available(iOS 26.0, *)
 @objc(MCDSwiftNativeTabsHost)
 @MainActor
-final class MCDSwiftNativeTabsHost: UIViewController {
+final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegate {
     private let model: MCDNativeTabState
     private var hosting: UIHostingController<MCDNativeTabsView>?
     private init(model: MCDNativeTabState) {
@@ -222,7 +359,51 @@ final class MCDSwiftNativeTabsHost: UIViewController {
         wrapper.backgroundColor = .clear
         wrapper.isOpaque = false
         wrapper.clipsToBounds = true
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleGlassPan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        pan.delaysTouchesEnded = false
+        pan.delegate = self
+        wrapper.addGestureRecognizer(pan)
         view = wrapper
+    }
+
+    // UIKit's pan recognizer wins only a real horizontal movement, so an
+    // ordinary SwiftUI click or the existing Mine long-press remains intact.
+    // Only a completed pan requests a navigation change, using measured
+    // button frames; cancellation never changes the real selected page.
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              model.glassFallback, model.canBeginDrag, let frames = glassButtonFrames() else { return false }
+        let velocity = pan.velocity(in:view)
+        let delta = pan.translation(in:view)
+        let location = pan.location(in:view)
+        let start = CGPoint(x: location.x-delta.x, y: location.y-delta.y)
+        return abs(velocity.x) > 1.35*abs(velocity.y) && abs(delta.x) >= 8 &&
+            frames.contains(where: { $0.cgRectValue.contains(start) })
+    }
+    @objc private func handleGlassPan(_ pan: UIPanGestureRecognizer) {
+        guard let root = hosting?.viewIfLoaded, let frames = glassButtonFrames(), frames.count == model.items.count else {
+            model.endDrag(nil); return
+        }
+        let local = pan.location(in:root)
+        switch pan.state {
+        case .began, .changed:
+            model.beginOrMoveDrag(local.x, velocity:pan.velocity(in:root).x)
+        case .ended:
+            let point=pan.location(in:view)
+            // Require release near the actual bar; horizontal overshoot
+            // clamps to nearest endpoint, vertical departure cancels.
+            let bounds = frames.map { $0.cgRectValue }.reduce(CGRect.null) { $0.union($1) }
+            guard point.y >= bounds.minY-24, point.y <= bounds.maxY+24,
+                  let nearest = frames.indices.min(by:{ abs(frames[$0].cgRectValue.midX-point.x) < abs(frames[$1].cgRectValue.midX-point.x) }) else {
+                model.endDrag(nil); return
+            }
+            model.endDrag(model.items[nearest].id)
+        case .cancelled, .failed: model.endDrag(nil)
+        default: break
+        }
     }
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -239,9 +420,6 @@ final class MCDSwiftNativeTabsHost: UIViewController {
     }
     @objc(setSelectedIndex:)
     func setSelectedIndex(_ index: Int) { model.update(index) }
-
-    @objc(setNativeIcon:forIndex:)
-    func setNativeIcon(_ image: UIImage, forIndex index: Int) { model.setNativeIcon(image, index: index) }
 
     @objc(setSettingsAction:)
     func setSettingsAction(_ action: @escaping () -> Void) { model.settingsAction = action }

@@ -6,13 +6,6 @@
 #include <math.h>
 
 typedef enum { MCD_UNKNOWN, MCD_HOME, MCD_MINE, MCD_DRAW, MCD_GOLD, MCD_MALL } MCDTabKind;
-// Verified original McDonald's artwork is a centered 32-point or 64-point
-// square inside its noninteractive visual slot, not the whole tab label.
-static inline bool mcd_original_icon_geometry(double w,double h,double dx,double y){
-    return isfinite(w)&&isfinite(h)&&isfinite(dx)&&isfinite(y)&&
-        (fabs(w-32)<5||fabs(w-64)<6)&&fabs(w-h)<=3&&fabs(dx)<=5&&y>=-20&&y<=10;
-}
-
 static inline MCDTabKind mcd_tab_kind(const char *title) {
     if (!title) return MCD_UNKNOWN;
     if (!strcmp(title, "首页") || !strcmp(title, "Home")) return MCD_HOME;

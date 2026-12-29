@@ -3,7 +3,7 @@
 // Only the exact three advertising URL families enter these paths.
 #import "MCDAdPolicy.h"
 #import <stdatomic.h>
-static atomic_uint MCDAdFlags=7;
+static atomic_uint MCDAdFlags=3;
 static atomic_uint MCDAdMatched[3],MCDAdRemoved[3];
 static const NSUInteger MCDAdMaxBody=2*1024*1024;
 static unsigned MCDAdSlot(MCDAdKind k){return k==MCD_AD_SPLASH?0:k==MCD_AD_POPUP?1:2;}
@@ -13,7 +13,7 @@ static void MCDAdSet(MCDAdKind k,BOOL on){
 }
 static void MCDAdLoad(NSDictionary *d){
     NSArray *keys=@[@"adSplash",@"adPopup",@"adHot"];
-    for(NSUInteger i=0;i<keys.count;i++){id v=d[keys[i]];MCDAdSet((MCDAdKind)(1U<<i),![v isKindOfClass:NSNumber.class]||[v boolValue]);}
+    for(NSUInteger i=0;i<keys.count;i++){id v=d[keys[i]];MCDAdSet((MCDAdKind)(1U<<i),[v isKindOfClass:NSNumber.class]?[v boolValue]:(i!=2));}
 }
 static NSString *MCDAdFinding(void){
     return [NSString stringWithFormat:@"开屏 %u/%u；弹窗 %u/%u；热门活动 %u/%u（已处理/匹配）。仅统计本进程，不记录接口内容。",

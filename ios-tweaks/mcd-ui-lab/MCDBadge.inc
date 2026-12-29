@@ -3,12 +3,11 @@
 static BOOL MCDBadgeShowcaseEnabled=NO;
 static NSMutableArray<NSDictionary *> *MCDBadgeCache;
 enum { MCDBadgeLimit=40, MCDBadgeMaxCacheBytes=8000000 };
-static NSHashTable<UIImage *> *MCDBadgeSeen;
 static UIView *MCDBadgePreview;
 static __weak UIScrollView *MCDBadgeScroll;
 static __weak UIView *MCDBadgeAnchor;
 static NSArray<NSDictionary *> *MCDBadgeDisplayed;
-static NSString *MCDBadgeFinding=@"开启后浏览我的徽章以填充展柜";
+static NSString *MCDBadgeFinding=@"等待 App 原生徽章数据";
 static NSURL *MCDBadgeCacheURL(void) {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     return [base URLByAppendingPathComponent:@"MCDUILab-earned-badges-v1.plist"];
@@ -25,7 +24,7 @@ static void MCDBadgeUpdateStatus(void) {
 }
 static void MCDLoadBadgeCache(void) {
     if(MCDBadgeCache)return;
-    MCDBadgeCache=[NSMutableArray array];MCDBadgeSeen=[NSHashTable weakObjectsHashTable];
+    MCDBadgeCache=[NSMutableArray array];
     NSData *raw=[NSData dataWithContentsOfURL:MCDBadgeCacheURL()];
     if(!raw.length||raw.length>MCDBadgeMaxCacheBytes)return;
     id arr=[NSPropertyListSerialization propertyListWithData:raw options:NSPropertyListImmutable format:nil error:nil];
@@ -144,9 +143,9 @@ static NSArray *MCDBadgeDeclaredDetailRefs(id card){
     NSMutableArray *refs=[NSMutableArray array];unsigned n=0;objc_property_t *list=class_copyPropertyList(object_getClass(card),&n);
     for(unsigned i=0;i<n&&refs.count<6;i++){
         NSString *declared=MCDBadgePropertyClass(list[i]);
-        if(![declared hasPrefix:@"MCDBadge"]||![declared hasSuffix:@"Model"])continue;
+        if(!([declared hasPrefix:@"MCDBadge"]&&[declared hasSuffix:@"Model"])&&![declared isEqualToString:@"MCDBadgeInfo"])continue;
         NSString *name=[NSString stringWithUTF8String:property_getName(list[i])];
-        if(![@[@"model",@"badgeModel",@"detailModel",@"badgeDetailModel",@"data",@"badgeData",@"infoModel",@"badgeInfoModel"] containsObject:name])continue;
+        if(![@[@"model",@"badgeModel",@"detailModel",@"badgeDetailModel",@"data",@"badgeData",@"infoModel",@"badgeInfoModel",@"badgeInfo"] containsObject:name])continue;
         id model=MCDBadgeReadVerifiedGetter(card,name,declared);
         if(model&&object_getClass(model)==NSClassFromString(declared))
             [refs addObject:@{@"property":name,@"class":declared,@"anonymousModelId":MCDBadgeObjectIdentity(model),@"schema":MCDBadgeTypedSchema(object_getClass(model))}];
@@ -156,6 +155,7 @@ static NSArray *MCDBadgeDeclaredDetailRefs(id card){
 static NSDictionary *MCDBadgeListModelSchema(UIViewController *top){
     if(object_getClass(top)!=NSClassFromString(@"MCDBadgeViewController"))return @{};
     id models=MCDBadgeReadVerifiedGetter(top,@"badges",@"NSArray");
+    if(!models)models=MCDBadgeReadVerifiedGetter(top,@"badges",@"NSMutableArray");
     if(![models isKindOfClass:NSArray.class])return @{@"status":@"typed_array_not_observed"};
     NSMutableArray *schemas=[NSMutableArray array];NSMutableSet *seen=[NSMutableSet set];
     NSUInteger checked=0;
@@ -212,6 +212,7 @@ static NSDictionary *MCDBadgeRouteProbe(UIWindow *w,UIViewController *top) {
     NSMutableDictionary *data=[@{@"page":list?@"badgeList":@"nextUserCapturedDetailCandidate",
         @"controller":MCDBadgeProbeClass(top.class),@"cardButtonActions":buttons} mutableCopy];
     data[@"detailModelSchema"]=MCDBadgeTypedSchema(NSClassFromString(@"MCDBadgeDetailModel"));
+    data[@"actualListInfoSchema"]=MCDBadgeTypedSchema(NSClassFromString(@"MCDBadgeInfo"));
     if(list){
         data[@"cardSchema"]=MCDBadgeTypedSchema(NSClassFromString(@"MCDBadgeLibraryInfoView"));
         data[@"listModelSchema"]=MCDBadgeListModelSchema(top);
@@ -294,7 +295,45 @@ static void MCDBadgeRouteObservationStart(void){
     }
 }
 static NSArray *MCDBadgeRouteObservationEvents(void){return [MCDBadgeEvents copy]?:@[];}
-static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,BOOL *changed) {
+static void MCDBadgeSaveCache(void){
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:MCDBadgeCache format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if(data.length&&data.length<MCDBadgeMaxCacheBytes)[data writeToURL:MCDBadgeCacheURL() options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil];
+    MCDBadgeUpdateStatus();
+}
+// Harvest the complete, genuine card after the application's own setter
+// configured it. No navigation, API requests, generic image downloads,
+// credentials or badge state changes.
+static BOOL MCDBadgeCacheCard(UIView *card){
+    if(!MCDBadgeShowcaseEnabled||!card||object_getClass(card)!=NSClassFromString(@"MCDBadgeLibraryInfoView"))return NO;
+    CGFloat base=440*CGRectGetWidth(card.bounds)/123;
+    if(!isfinite(base)||base<200||!mcd_reference_rect(base,0,0,CGRectGetWidth(card.bounds),CGRectGetHeight(card.bounds),0,0,123,162))return NO;
+    UIImageView *mainImage=nil;NSString *name=nil,*date=nil;BOOL button=NO;NSUInteger mains=0;
+    for(UIView *child in card.subviews){
+        CGRect g=child.frame;
+        if([child isKindOfClass:UIImageView.class]&&mcd_reference_rect(base,g.origin.x,g.origin.y,g.size.width,g.size.height,0,0,123,123)){mainImage=(UIImageView *)child;++mains;}
+        if([child isKindOfClass:UILabel.class]&&mcd_reference_rect(base,g.origin.x,g.origin.y,g.size.width,g.size.height,0,126,123,18))name=MCDBadgeSafeName(MCDTitle(child));
+        if([child isKindOfClass:UIButton.class]&&mcd_reference_rect(base,g.origin.x,g.origin.y,g.size.width,g.size.height,0,0,123,162))button=YES;
+        if([child isMemberOfClass:UIView.class]&&g.origin.y>CGRectGetHeight(card.bounds)*.86&&g.size.height<22*base/440)
+            for(UIView *label in child.subviews)if([label isKindOfClass:UILabel.class]&&MCDBadgeLit(MCDTitle(label))){date=MCDTitle(label);break;}
+    }
+    if(!date.length||!name.length||!button||mains!=1||!mainImage.image)return NO;
+    MCDLoadBadgeCache();
+    for(NSDictionary *entry in MCDBadgeCache)if([entry[@"name"] isEqualToString:name]&&[entry[@"date"] isEqualToString:date])return NO;
+    if(!MCDBadgeHasColor(mainImage.image))return NO;
+    NSData *thumb=MCDBadgeThumb(mainImage.image);if(!thumb)return NO;
+    NSDictionary *entry=@{@"png":thumb,@"name":name,@"date":date};
+    NSUInteger match=NSNotFound;
+    for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
+        NSDictionary *old=MCDBadgeCache[i];NSData *oldPNG=old[@"png"];
+        if(([old[@"name"] isEqualToString:name]&&[old[@"date"] isEqualToString:date])||
+           [oldPNG isEqual:thumb]||(![old[@"name"] length]&&MCDBadgeSimilar([UIImage imageWithData:oldPNG],mainImage.image))){match=i;break;}
+    }
+    if(match!=NSNotFound){
+        if(![MCDBadgeCache[match][@"name"] length]){MCDBadgeCache[match]=entry;return YES;}
+    }else if(MCDBadgeCache.count<MCDBadgeLimit){[MCDBadgeCache addObject:entry];return YES;}
+    return NO;
+}
+static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,BOOL *changed){
     if(!v||depth>28||!*budget||!MCDLive(v,w)||MCDSkipText(v)||MCDBadgeCache.count>=MCDBadgeLimit)return;--*budget;
     if([v isKindOfClass:UITableViewCell.class]){
         UITableViewCell *cell=(UITableViewCell *)v;CGRect row=MCDRect(cell,w);
@@ -302,47 +341,59 @@ static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUIntege
         for(UIView *card in cell.contentView.subviews){
             CGRect f=MCDRect(card,w);BOOL fits=NO;
             for(int i=0;i<3;i++)if(MCDNearRect(f,row,(double[]){21,158,296}[i],12,123,162))fits=YES;
-            if(!fits||!MCDLive(card,w)||!CGRectContainsRect(w.bounds,CGRectInset(f,0,3)))continue;
-            UIImageView *mainImage=nil;NSString *name=nil,*date=nil;BOOL button=NO;NSUInteger mains=0;
-            for(UIView *child in card.subviews){
-                CGRect g=MCDRect(child,w);
-                if([child isKindOfClass:UIImageView.class]&&mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,0,123,123)){mainImage=(UIImageView *)child;++mains;}
-                if([child isKindOfClass:UILabel.class]&&mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,126,123,18))name=MCDBadgeSafeName(MCDTitle(child));
-                if([child isKindOfClass:UIButton.class]&&mcd_reference_rect(CGRectGetWidth(row),CGRectGetMinX(g)-CGRectGetMinX(f),CGRectGetMinY(g)-CGRectGetMinY(f),CGRectGetWidth(g),CGRectGetHeight(g),0,0,123,162))button=YES;
-                if([child isMemberOfClass:UIView.class]&&CGRectGetMinY(g)>CGRectGetMinY(f)+140&&CGRectGetHeight(g)<22)
-                    for(UIView *label in child.subviews)if([label isKindOfClass:UILabel.class]&&MCDBadgeLit(MCDTitle(label))){date=MCDTitle(label);break;}
-            }
-            if(!date.length||!name.length||!button||mains!=1||!mainImage.image||[MCDBadgeSeen containsObject:mainImage.image]||!MCDBadgeHasColor(mainImage.image))continue;
-            [MCDBadgeSeen addObject:mainImage.image];NSData *thumb=MCDBadgeThumb(mainImage.image);
-            if(!thumb)continue;
-            NSDictionary *entry=@{@"png":thumb,@"name":name,@"date":date};
-            NSUInteger match=NSNotFound;
-            for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
-                NSDictionary *old=MCDBadgeCache[i];NSData *oldPNG=old[@"png"];
-                if([oldPNG isEqual:thumb]||(![old[@"name"] length]&&MCDBadgeSimilar([UIImage imageWithData:oldPNG],mainImage.image))){match=i;break;}
-            }
-            if(match!=NSNotFound){
-                if(![MCDBadgeCache[match][@"name"] length]){MCDBadgeCache[match]=entry;*changed=YES;}
-            }else if(MCDBadgeCache.count<MCDBadgeLimit){[MCDBadgeCache addObject:entry];*changed=YES;}
-        }
-        return;
+            if(fits&&MCDLive(card,w)&&CGRectContainsRect(w.bounds,CGRectInset(f,0,3))&&MCDBadgeCacheCard(card))*changed=YES;
+        }return;
     }
     for(UIView *child in v.subviews)MCDBadgeHarvestRows(child,w,depth+1,budget,changed);
 }
-static void MCDBadgeHarvest(UIWindow *w,UIViewController *top) {
+static void MCDBadgeHarvest(UIWindow *w,UIViewController *top){
     if(!MCDBadgeShowcaseEnabled||!w||!top||MCDArmed||MCDSensitiveController(top)||MCDLive(MCDTabs(top).tabBar,w))return;
     MCDLoadBadgeCache();if(MCDBadgeCache.count>=MCDBadgeLimit)return;
     NSMutableSet *tags=[NSMutableSet set];NSUInteger budget=4000;
     MCDBadgePageTags(top.viewIfLoaded,w,tags,0,&budget);
     if(!budget||(![tags containsObject:@"我的徽章"]&&![tags containsObject:@"麦麦徽章"])||
-        ![tags containsObject:@"全部徽章"]||![tags containsObject:@"麦麦24节气"]||
-        ![tags containsObject:@"粉丝成就"]||![tags containsObject:@"会员纪念"])return;
+       ![tags containsObject:@"全部徽章"]||![tags containsObject:@"麦麦24节气"]||![tags containsObject:@"粉丝成就"]||![tags containsObject:@"会员纪念"])return;
     budget=4000;BOOL changed=NO;MCDBadgeHarvestRows(top.viewIfLoaded,w,0,&budget,&changed);
-    if(changed){
-        NSData *data=[NSPropertyListSerialization dataWithPropertyList:MCDBadgeCache format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-        if(data.length&&data.length<MCDBadgeMaxCacheBytes)[data writeToURL:MCDBadgeCacheURL() options:NSDataWritingAtomic|NSDataWritingFileProtectionComplete error:nil];
+    if(changed)MCDBadgeSaveCache();else MCDBadgeUpdateStatus();
+}
+static IMP MCDBadgeInfoSetterOriginal;
+static char MCDBadgeInfoAssignmentKey;
+static void MCDBadgeInfoSetter(id receiver,SEL cmd,id model){
+    IMP original=MCDBadgeInfoSetterOriginal;
+    if(original)((void(*)(id,SEL,id))original)(receiver,cmd,model);
+    if(![NSThread isMainThread]||object_getClass(receiver)!=NSClassFromString(@"MCDBadgeLibraryInfoView"))return;
+    // Invalidate scheduled work even when the next assignment is nil or disabled.
+    objc_setAssociatedObject(receiver,&MCDBadgeInfoAssignmentKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(!MCDBadgeShowcaseEnabled||MCDArmed||object_getClass(model)!=NSClassFromString(@"MCDBadgeInfo"))return;
+    // The actual model was assigned by the app. Sample only while that
+    // exact assignment remains current; never retain or resurrect a card.
+    NSObject *generation=[NSObject new];
+    objc_setAssociatedObject(receiver,&MCDBadgeInfoAssignmentKey,generation,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakCard=receiver;
+    for(NSNumber *delay in @[@0,@180,@650,@1500]){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay.longLongValue*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            UIView *card=weakCard;
+            if(!card||!MCDBadgeShowcaseEnabled||MCDArmed||
+               UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+               objc_getAssociatedObject(card,&MCDBadgeInfoAssignmentKey)!=generation)return;
+            if(MCDBadgeCacheCard(card))MCDBadgeSaveCache();
+        });
     }
-    MCDBadgeUpdateStatus();
+}
+static void MCDBadgeInstallAutoHarvest(void){
+    if(MCDBadgeInfoSetterOriginal||!MCDBadgeShowcaseEnabled)return;
+    Class cls=NSClassFromString(@"MCDBadgeLibraryInfoView");
+    SEL sel=NSSelectorFromString(@"setBadgeInfo:");
+    if(!cls)return;
+    objc_property_t prop=class_getProperty(cls,"badgeInfo");
+    if(!prop||![MCDBadgePropertyClass(prop) isEqualToString:@"MCDBadgeInfo"])return;
+    unsigned count=0;Method *methods=class_copyMethodList(cls,&count);Method own=NULL;
+    for(unsigned i=0;i<count;i++)if(method_getName(methods[i])==sel){own=methods[i];break;}free(methods);
+    if(!own||method_getNumberOfArguments(own)!=3)return;
+    char ret[8]={0},arg[16]={0};method_getReturnType(own,ret,sizeof(ret));method_getArgumentType(own,2,arg,sizeof(arg));
+    if(ret[0]!='v'||arg[0]!='@')return;
+    MCDBadgeInfoSetterOriginal=method_getImplementation(own);
+    if(MCDBadgeInfoSetterOriginal)method_setImplementation(own,(IMP)MCDBadgeInfoSetter);
 }
 static void MCDRestoreBadgePreview(void) {
     [MCDBadgePreview removeFromSuperview];MCDBadgePreview=nil;MCDBadgeAnchor=nil;MCDBadgeDisplayed=nil;MCDBadgeScroll=nil;

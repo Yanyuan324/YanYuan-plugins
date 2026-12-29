@@ -797,6 +797,19 @@ static void MCDVisualRestore(UIView *v) {
     MCDLab13HiddenRecord *record=[MCDHiddenRecords objectForKey:v];
     if(record) { if(v.hidden)v.hidden=NO; [MCDHiddenRecords removeObjectForKey:v]; }
 }
+static BOOL MCDVisualHideAtPath(UIView *v,UITableViewCell *cell,UITableView *table,NSIndexPath *path){
+    if(!v||!cell||!table||!path||MCDCell(v)!=cell||MCDTableForCell(cell)!=table||!MCDInside(v,cell.contentView))return NO;
+    MCDLab13HiddenRecord *old=[MCDHiddenRecords objectForKey:v];
+    if(old&&old.cell==cell&&old.table==table&&[old.path isEqual:path]&&v.hidden)return YES;
+    MCDVisualRestore(v);if(v.hidden)return NO;
+    if(!MCDHiddenRecords)MCDHiddenRecords=[NSMapTable weakToStrongObjectsMapTable];
+    MCDLab13HiddenRecord *record=[MCDLab13HiddenRecord new];record.cell=cell;record.table=table;record.path=path;
+    [MCDHiddenRecords setObject:record forKey:v];v.hidden=YES;return YES;
+}
+static BOOL MCDVisualStillOwned(UIView *v){
+    MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:v];
+    return r&&r.cell&&r.table&&r.path&&MCDCell(v)==r.cell&&MCDTableForCell(r.cell)==r.table&&MCDInside(v,r.cell.contentView);
+}
 static BOOL MCDVisualHide(UIView *v) {
     if(!v)return NO;
     if(MCDVisualBound(v))return YES;
@@ -1124,6 +1137,7 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
         [counts addObject:@([table numberOfRowsInSection:section])];
     return counts;
 }
+static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *cell,NSIndexPath *path);
 @interface MCDLab14MyDelegate : NSObject <UITableViewDelegate>
 @property(nonatomic,strong) id<UITableViewDelegate> original;
 @property(nonatomic,weak) id<UITableViewDataSource> source;
@@ -1178,9 +1192,13 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
     return [self.original respondsToSelector:_cmd]?[self.original tableView:table willSelectRowAtIndexPath:path]:path;
 }
 - (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    // Let the original app finish configuring the cell first. This is a
+    // visual-only callback: use the supplied path, never query row counts,
+    // begin/end updates, or call the external refresh/height machinery.
+    if([self.original respondsToSelector:_cmd])[self.original tableView:table willDisplayCell:cell forRowAtIndexPath:path];
     NSNumber *expected=self.mapping[path];
     if(expected && !MCDMyRawMatches(cell,expected.unsignedIntegerValue))self.invalid=YES;
-    if([self.original respondsToSelector:_cmd])[self.original tableView:table willDisplayCell:cell forRowAtIndexPath:path];
+    if([self validForCallbacks:table])MCDPreDisplayMyCell(table.window,table,cell,path);
 }
 @end
 static MCDLab14MyDelegate *MCDMyDelegate;
@@ -1199,6 +1217,26 @@ static BOOL MCDMyVisualEligible(UITableView *table,NSUInteger kind,UIView *v) {
     return path&&[MCDMyDelegate.hiddenPaths containsObject:path]&&
         [MCDMyDelegate.mapping[path] unsignedIntegerValue]==kind&&
         MCDMyRawMatches(cell,kind)&&CGRectGetHeight(cell.bounds)<=2.0;
+}
+// Early only: hide cards with the full exact visual shape and rows that
+// already have a validated collapse mapping. No structural changes, no
+// badge preview reparenting, no order/favourites transform or height updates.
+static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *cell,NSIndexPath *path){
+    if(!w||!table||!cell||!path||!MCDMyEnabled.count||MCDArmed||MCDKeyboard||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    if(MCDPairExpanded&&MCDPairCell==cell)return; // validated V24 wide card is untouched
+    if(!MCDMyHidden)MCDMyHidden=[NSMapTable weakToStrongObjectsMapTable];
+    NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
+    NSNumber *expected=MCDMyDelegate.mapping[path];
+    if(MCDMyDelegate&&[MCDMyDelegate validForCallbacks:table]&&expected&&
+       [MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawMatches(cell,expected.unsignedIntegerValue))
+        targets[expected]=cell.contentView;
+    else MCDMyCards(w,cell,targets,ambiguous);
+    [targets enumerateKeysAndObjectsUsingBlock:^(NSNumber *kind,UIView *v,__unused BOOL *stop){
+        if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue]&&MCDVisualHideAtPath(v,cell,table,path))
+            [MCDMyHidden setObject:kind forKey:v];
+    }];
 }
 static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     if (!MCDMyEnabled.count || !MCDIsMine(top)) { MCDRestoreMy(); return; }
@@ -1332,7 +1370,6 @@ static NSUInteger MCDStandalonePreflightFailures=0;
 static NSString *MCDStandaloneFinding=@"未开启";
 static void MCDRestoreStandalone(void);
 static BOOL MCDStandaloneContext(UIWindow *w,UIViewController *top);
-static NSString *MCDStandaloneArtworkStatusText(void);
 static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top);
 #include "MCDSettings14.inc"
 // Only accept the original tab controller on its Home or Mine root page.
@@ -1373,7 +1410,6 @@ static UITabBarController *MCDEntryContext(UIWindow *w, UIViewController *top) {
     return tabs;
 }
 #include "MCDStandalone.inc"
-static NSString *MCDStandaloneArtworkStatusText(void){return MCDStandaloneArtworkFinding;}
 // Match the unique visible "我的" icon to its actual native hit control.
 // No dependency on the middle slots, equal spacing, glass background, or
 // MCDPreviewValid. Keep this valid before and after changes to native frames.
@@ -1529,9 +1565,70 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
        (MCDYellowContent&&!MCDInside(MCDYellowContent,home.viewIfLoaded)))MCDRestoreHome();
     if(MCDMyDelegate && (MCDMyDelegate.invalid || !MCDMyDelegate.table ||
        MCDMyDelegate.table.delegate!=MCDMyDelegate || MCDMyDelegate.table.dataSource!=MCDMyDelegate.source ||
-       !MCDInside(MCDMyDelegate.table,mine.viewIfLoaded)))MCDRestoreMy();
-    for(UIView *v in MCDMyHidden.keyEnumerator.allObjects)if(!MCDInside(v,mine.viewIfLoaded)||!MCDVisualBound(v)){MCDRestoreMy();break;}
+       !MCDInside(MCDMyDelegate.table,mine.viewIfLoaded)))MCDStopMyCollapse();
+    for(UIView *v in MCDMyHidden.keyEnumerator.allObjects){
+        BOOL owned=MCDInside(v,mine.viewIfLoaded)&&MCDVisualStillOwned(v);
+        if(top==mine)owned=owned&&MCDVisualBound(v);
+        if(!owned){MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];}
+    }
+    if(MCDPairExpanded&&!MCDInside(MCDPairExpanded,mine.viewIfLoaded))MCDRestoreMyPair();
+    if(MCDBadgePreview&&!MCDInside(MCDBadgePreview,mine.viewIfLoaded))MCDRestoreBadgePreview();
     return YES;
+}
+// V25: the known root controllers get a narrow post-native-layout hook.
+// It runs before the next frame, never replaces the root or touches a
+// business page. The timer remains a conservative recovery path. The guard
+// forbids recursive layout and all table structural/height changes here.
+static BOOL MCDRootLayoutBusy=NO;
+static NSMutableSet<NSValue *> *MCDRootLayoutIMPs;
+static void MCDPreDisplayRoot(UIViewController *root){
+    if(!root||MCDArmed||MCDKeyboard||MCDUpdatingHeights||MCDMenuPending||
+       MCDSettings.presentingViewController||MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return;
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    if(!w||root.viewIfLoaded.window!=w||(top&&top!=root)||
+       (root.navigationController&&root.navigationController.topViewController!=root)||
+       !MCDSafeEndpointRoot(w,root)||MCDBadgeInteractionActive(w))return;
+    if(root==MCDRetainedHomeRoot){
+        MCDApplyHome(w,root);MCDApplyShortcuts(w,root);
+    }else if(root==MCDRetainedMineRoot&&MCDMyEnabled.count){
+        NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
+        MCDMyTables(root.viewIfLoaded,w,tables,0,&budget);
+        if(!budget||tables.count!=1)return;
+        UITableView *table=tables.firstObject;
+        for(UITableViewCell *cell in table.visibleCells){
+            NSIndexPath *path=[table indexPathForCell:cell];
+            if(path)MCDPreDisplayMyCell(w,table,cell,path);
+        }
+    }
+}
+static void MCDObserveRootLayout(UIViewController *root){
+    if(!root)return;Class cls=object_getClass(root);
+    const char *image=class_getImageName(cls);
+    NSString *appPrefix=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
+    if(!image||![[NSString stringWithUTF8String:image] hasPrefix:appPrefix])return;
+    SEL sel=@selector(viewDidLayoutSubviews);
+    Method method=class_getInstanceMethod(cls,sel);
+    if(!method||method_getNumberOfArguments(method)!=2)return;
+    char ret[8]={0};method_getReturnType(method,ret,sizeof(ret));if(ret[0]!='v')return;
+    IMP raw=method_getImplementation(method);
+    if(!raw)return;
+    if(!MCDRootLayoutIMPs)MCDRootLayoutIMPs=[NSMutableSet set];
+    if([MCDRootLayoutIMPs containsObject:[NSValue valueWithPointer:(const void *)raw]])return;
+    void(*original)(id,SEL)=(void(*)(id,SEL))raw;
+    IMP hook=imp_implementationWithBlock(^(UIViewController *controller){
+        // Forward every original implementation exactly once; unaffected
+        // classes/instances never enter the early visual pass.
+        if(MCDRootLayoutBusy||(controller!=MCDRetainedHomeRoot&&controller!=MCDRetainedMineRoot)){
+            original(controller,sel);return;
+        }
+        MCDRootLayoutBusy=YES;
+        @try{original(controller,sel);MCDPreDisplayRoot(controller);}
+        @finally{MCDRootLayoutBusy=NO;}
+    });
+    if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(method)))method_setImplementation(method,hook);
+    [MCDRootLayoutIMPs addObject:[NSValue valueWithPointer:(const void *)hook]];
 }
 static void MCDRefreshBinding(void) {
     // App switcher snapshot retains the current UI; never mutate it inactive.
@@ -1596,6 +1693,7 @@ static void MCDRefreshBinding(void) {
         MCDModuleContextFinding=@"首页/我的根页面已识别；功能独立匹配";
         BOOL retained=MCDRetainEndpointRoots(w,top);
         if(retained){
+            MCDObserveRootLayout(MCDRetainedHomeRoot);MCDObserveRootLayout(MCDRetainedMineRoot);
             // Never restore the other, verified offscreen root just because
             // the person taps a neighboring endpoint. On actual root change
             // or suspect identity, original behavior restores it.
