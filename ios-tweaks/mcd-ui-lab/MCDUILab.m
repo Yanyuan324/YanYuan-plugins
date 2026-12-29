@@ -310,7 +310,8 @@ static NSArray<NSString *> *MCDKnownNames(void) {
         @"",@"",@"",@"",@"",@"",@"",@"",@"",@"",@"",@"",@"",
         @"设置",@"麦乐送",@"到店取餐",@"甜品站",@"麦咖啡",@"麦麦日历",@"亲子乐园",@"车道取餐",
         @"派对预定",@"派对预订",@"企业团餐",@"更多优惠",@"去领取",@"领券",@"会员日领券",
-        @"麦当劳APP更便宜！",@"麦当劳APP更便宜!",@"麦当劳APP更便宜",@"我的优惠券"];
+        @"麦当劳APP更便宜！",@"麦当劳APP更便宜!",@"麦当劳APP更便宜",@"我的优惠券",
+        @"我的徽章",@"我的奖品",@"麦当劳钱包",@"我的订单",@"我的收藏",@"发票管理",@"我的地址",@"车辆管理",@"小组件",@"学生专属",@"宝贝管理",@"送卡券",@"兑换券",@"投诉与建议",@"经营证照公示",@"条款与规则",@"今日可用",@"明天",@"后天"];
 }
 static int MCDNodeLabel(UIView *v) {
     // Only fixed feature names. Never query arbitrary accessibility labels or values.
@@ -643,9 +644,15 @@ static void MCDArm(void) {
 static NSTimer *MCDBindingTimer;
 static __weak UIControl *MCDMineControl;
 static UILongPressGestureRecognizer *MCDMinePress;
-static BOOL MCDPartyEnabled=NO, MCDPartyApplied=NO;
+static BOOL MCDMarketingEnabled=NO, MCDYellowEnabled=NO, MCDShortcutsEnabled=NO;
+static __weak UITableViewCell *MCDShortcutsCell;
+static __weak UIView *MCDShortcutsContent;
+static BOOL MCDShortcutsApplied=NO;
+static __weak UITableViewCell *MCDMarketingCell,*MCDYellowCell;
+static __weak UIView *MCDMarketingContent,*MCDYellowContent;
 static __weak UIView *MCDPartyCard,*MCDCorpCard,*MCDCardParent;
-static __weak UIAlertController *MCDSettings;
+static BOOL MCDMarketingApplied=NO, MCDYellowApplied=NO;
+static __weak UIViewController *MCDSettings;
 static NSUInteger MCDMenuGeneration=0;
 static __weak UIWindow *MCDRequestedWindow;
 static __weak UIControl *MCDRequestedControl;
@@ -732,42 +739,468 @@ static BOOL MCDCardStillMatches(UIView *card,UIView *parent,BOOL party) {
     }
     return NO;
 }
-static void MCDRestoreParty(void) {
-    // Restore only the exact original objects in the original container with
-    // the known feature labels; never unhide recycled, unrelated views.
-    if (MCDCardStillMatches(MCDPartyCard,MCDCardParent,YES)) MCDPartyCard.hidden=NO;
-    if (MCDCardStillMatches(MCDCorpCard,MCDCardParent,NO)) MCDCorpCard.hidden=NO;
-    MCDPartyCard=nil; MCDCorpCard=nil; MCDCardParent=nil; MCDPartyApplied=NO;
+// Match the exact two full-width home cells from the anonymous V11
+// inventory and screenshot. The yellow row is accepted only next to a verified
+// marketing row. All geometry is relative to its parent, not screen position.
+static BOOL MCDNearRect(CGRect actual,CGRect base,double x,double y,double width,double height) {
+    return mcd_reference_rect(CGRectGetWidth(base),
+        CGRectGetMinX(actual)-CGRectGetMinX(base),CGRectGetMinY(actual)-CGRectGetMinY(base),
+        CGRectGetWidth(actual),CGRectGetHeight(actual),x,y,width,height);
 }
-static void MCDApplyParty(UIWindow *w,UIViewController *top) {
-    if (!MCDPartyEnabled && !MCDPartyApplied) return;
-    BOOL home=MCDTabs(top).selectedIndex==0 && MCDHomeState(w,top,NO);
-    if (!MCDPartyEnabled || !home) {
-        if (MCDPartyApplied) { MCDRestoreParty(); MCDPartyEnabled=NO; MCDLastFinding=@"切页后已还原卡片"; }
-        return;
+static UITableViewCell *MCDCell(UIView *v) {
+    for (UIView *p=v;p;p=p.superview) if ([p isKindOfClass:UITableViewCell.class]) return (UITableViewCell *)p;
+    return nil;
+}
+// Track the exact table/cell/indexPath for our visibility changes. A
+// recycled or reparented view is restored immediately on the next check.
+@interface MCDLab13HiddenRecord : NSObject
+@property(nonatomic,weak) UITableViewCell *cell;
+@property(nonatomic,weak) UITableView *table;
+@property(nonatomic,copy) NSIndexPath *path;
+@end
+@implementation MCDLab13HiddenRecord
+@end
+static NSMapTable<UIView *,MCDLab13HiddenRecord *> *MCDHiddenRecords;
+static UITableView *MCDTableForCell(UITableViewCell *cell) {
+    for(UIView *v=cell.superview;v;v=v.superview) if([v isKindOfClass:UITableView.class]) return (UITableView *)v;
+    return nil;
+}
+static BOOL MCDVisualBound(UIView *v) {
+    MCDLab13HiddenRecord *record=[MCDHiddenRecords objectForKey:v];
+    return record && v.hidden && record.cell && record.table && record.path &&
+        MCDCell(v)==record.cell && MCDTableForCell(record.cell)==record.table &&
+        [[record.table indexPathForCell:record.cell] isEqual:record.path] && MCDInside(v,record.cell.contentView);
+}
+static void MCDVisualRestore(UIView *v) {
+    if(!v)return;
+    MCDLab13HiddenRecord *record=[MCDHiddenRecords objectForKey:v];
+    if(record) { if(v.hidden)v.hidden=NO; [MCDHiddenRecords removeObjectForKey:v]; }
+}
+static BOOL MCDVisualHide(UIView *v) {
+    if(!v)return NO;
+    if(MCDVisualBound(v))return YES;
+    MCDVisualRestore(v);
+    UITableViewCell *cell=MCDCell(v); UITableView *table=MCDTableForCell(cell);
+    NSIndexPath *path=[table indexPathForCell:cell];
+    if(!cell||!table||!path||v.hidden||!MCDInside(v,cell.contentView))return NO;
+    if(!MCDHiddenRecords)MCDHiddenRecords=[NSMapTable weakToStrongObjectsMapTable];
+    MCDLab13HiddenRecord *record=[MCDLab13HiddenRecord new]; record.cell=cell;record.table=table;record.path=path;
+    [MCDHiddenRecords setObject:record forKey:v]; v.hidden=YES;return YES;
+}
+static BOOL MCDMarketingShape(UIWindow *w,UITableViewCell *cell,UIView *right,UIView *party,UIView *corp) {
+    if (!w || !cell || !right || right.superview!=cell.contentView ||
+        party.superview!=right || corp.superview!=right ||
+        !MCDCardStillMatches(party,right,YES) || !MCDCardStillMatches(corp,right,NO)) return NO;
+    CGRect f=MCDRect(cell,w);
+    if (!MCDNearRect(f,f,0,0,440,160) || !MCDNearRect(MCDRect(right,w),f,258,48,164,112)) return NO;
+    NSUInteger left=0,header=0,badge=0;
+    for (UIView *v in cell.contentView.subviews) {
+        CGRect g=MCDRect(v,w);
+        if (v!=right && MCDNearRect(g,f,18,48,229,112)) ++left;
+        if ([v isKindOfClass:UIImageView.class] && MCDNearRect(g,f,21,17,229,18)) ++header;
+        if ([v isKindOfClass:UIImageView.class] && MCDNearRect(g,f,293,1,129,53) && MCDHasTap(v)) ++badge;
     }
-    if (MCDPartyApplied) {
-        if (MCDCardStillMatches(MCDPartyCard,MCDCardParent,YES) &&
-            MCDCardStillMatches(MCDCorpCard,MCDCardParent,NO) &&
-            MCDPartyCard.hidden && MCDCorpCard.hidden &&
-            MCDInside(MCDCardParent,top.viewIfLoaded)) return;
-        MCDRestoreParty(); MCDPartyEnabled=NO; MCDLastFinding=@"卡片发生变化，已结束预览";
-        return;
+    return left==1 && header==1 && badge==1;
+}
+static NSUInteger MCDYellowButtonCount(UIView *v,UIWindow *w,CGRect row,NSUInteger depth) {
+    if (!v || depth>7 || MCDSkipText(v)) return 0;
+    NSUInteger n=0;
+    if ([v isKindOfClass:UIButton.class] && MCDNearRect(MCDRect(v,w),row,15,15,410,386) && MCDHasTap(v)) n++;
+    for (UIView *child in v.subviews) n+=MCDYellowButtonCount(child,w,row,depth+1);
+    return n;
+}
+static BOOL MCDYellowShape(UIWindow *w,UITableViewCell *cell,UITableViewCell *marketing) {
+    if (!w || !cell || !marketing || cell==marketing || cell.superview!=marketing.superview) return NO;
+    CGRect f=MCDRect(cell,w),m=MCDRect(marketing,w);
+    if (!MCDNearRect(f,m,0,159,440,401)) return NO;
+    NSUInteger body=0;
+    for (UIView *v in cell.contentView.subviews) if (MCDNearRect(MCDRect(v,w),f,15,15,410,386)) ++body;
+    return body==1 && MCDYellowButtonCount(cell.contentView,w,f,0)==1;
+}
+static NSArray<NSString *> *MCDShortcutLabels(void) { return @[@"甜品站",@"麦咖啡",@"麦麦日历",@"亲子乐园",@"车道取餐"]; }
+static void MCDShortcutLabelsIn(UIView *v,NSMutableSet<NSString *> *labels,NSUInteger depth,NSUInteger *budget) {
+    if (!v || depth>8 || !*budget || MCDSkipText(v)) return;
+    --*budget;
+    if ([v isKindOfClass:UILabel.class] && [MCDShortcutLabels() containsObject:MCDTitle(v)]) {
+        for (UIView *sibling in v.superview.subviews)
+            if ([sibling isKindOfClass:UIButton.class] && MCDHasTap(sibling)) { [labels addObject:MCDTitle(v)]; break; }
     }
-    NSMutableArray *party=[NSMutableArray array],*corp=[NSMutableArray array];
-    NSUInteger budget=6000; MCDPartyCandidates(top.viewIfLoaded,w,party,corp,&budget,0);
-    if (budget && party.count==1 && corp.count==1 && party[0]!=corp[0] &&
-        ((UIView *)party[0]).superview==((UIView *)corp[0]).superview) {
-        MCDPartyCard=party[0]; MCDCorpCard=corp[0]; MCDCardParent=MCDPartyCard.superview;
-        MCDPartyCard.hidden=YES; MCDCorpCard.hidden=YES; MCDPartyApplied=YES;
-        MCDLastFinding=@"已隐藏匹配的两个卡片（原布局保留）";
-    } else MCDLastFinding=@"等待首页目标卡片可见";
+    for (UIView *child in v.subviews) MCDShortcutLabelsIn(child,labels,depth+1,budget);
+}
+static BOOL MCDShortcutShape(UIWindow *w,UITableViewCell *cell) {
+    if (!w || !cell) return NO;
+    CGRect f=MCDRect(cell,w); if (!MCDNearRect(f,f,0,0,440,91)) return NO;
+    NSMutableSet *labels=[NSMutableSet set]; NSUInteger budget=300;
+    MCDShortcutLabelsIn(cell.contentView,labels,0,&budget);
+    return budget && labels.count==5;
+}
+static void MCDShortcutCells(UIView *v,UIWindow *w,NSMutableArray<UITableViewCell *> *matches,NSUInteger depth,NSUInteger *budget) {
+    if (!v || depth>24 || !*budget || !MCDLive(v,w) || MCDSkipText(v)) return;
+    --*budget;
+    if ([v isKindOfClass:UITableViewCell.class] && MCDShortcutShape(w,(UITableViewCell *)v)) {
+        [matches addObject:(UITableViewCell *)v]; return;
+    }
+    for (UIView *child in v.subviews) MCDShortcutCells(child,w,matches,depth+1,budget);
+}
+static void MCDRestoreShortcuts(void) {
+    if (MCDShortcutsApplied) MCDVisualRestore(MCDShortcutsContent);
+    MCDShortcutsApplied=NO; MCDShortcutsCell=nil; MCDShortcutsContent=nil;
+}
+static void MCDApplyShortcuts(UIWindow *w,UIViewController *top) {
+    if (!MCDShortcutsEnabled || MCDTabs(top).selectedIndex!=0) { MCDRestoreShortcuts(); return; }
+    if (MCDShortcutsApplied) {
+        if (MCDShortcutsCell.contentView==MCDShortcutsContent && MCDInside(MCDShortcutsCell,top.viewIfLoaded) &&
+            MCDShortcutShape(w,MCDShortcutsCell) && MCDVisualBound(MCDShortcutsContent)) return;
+        MCDRestoreShortcuts();
+    }
+    if(!MCDHomeState(w,top,NO))return;
+    NSMutableArray *matches=[NSMutableArray array]; NSUInteger budget=6000;
+    MCDShortcutCells(top.viewIfLoaded,w,matches,0,&budget);
+    if (budget && matches.count==1 && !((UITableViewCell *)matches[0]).contentView.hidden) {
+        MCDShortcutsCell=matches[0]; MCDShortcutsContent=MCDShortcutsCell.contentView;
+        MCDShortcutsApplied=MCDVisualHide(MCDShortcutsContent);
+    }
+}
+static void MCDRestoreHome(void) {
+    MCDRestoreShortcuts();
+    // Restore only our own changed cell content objects, not unrelated cells.
+    if (MCDMarketingApplied) MCDVisualRestore(MCDMarketingContent);
+    if (MCDYellowApplied) MCDVisualRestore(MCDYellowContent);
+    MCDMarketingApplied=NO; MCDYellowApplied=NO;
+    MCDMarketingCell=nil; MCDYellowCell=nil; MCDMarketingContent=nil; MCDYellowContent=nil;
+    MCDPartyCard=nil; MCDCorpCard=nil; MCDCardParent=nil;
+}
+static void MCDApplyHome(UIWindow *w,UIViewController *top) {
+    if (!MCDMarketingEnabled && !MCDYellowEnabled && !MCDMarketingApplied && !MCDYellowApplied) return;
+    BOOL home=MCDTabs(top).selectedIndex==0;
+    if (!home) { MCDRestoreHome(); return; }
+    if(MCDMarketingApplied && !MCDVisualBound(MCDMarketingContent)) { MCDVisualRestore(MCDMarketingContent); MCDMarketingApplied=NO; }
+    if(MCDYellowApplied && !MCDVisualBound(MCDYellowContent)) { MCDVisualRestore(MCDYellowContent); MCDYellowApplied=NO; }
+    BOOL anchor=MCDMarketingCell && MCDInside(MCDMarketingCell,top.viewIfLoaded) &&
+        MCDMarketingCell.contentView==MCDMarketingContent &&
+        MCDMarketingShape(w,MCDMarketingCell,MCDCardParent,MCDPartyCard,MCDCorpCard);
+    if (!anchor) {
+        // Restore only the two marketing/restaurant cells on anchor changes.
+        if (MCDMarketingApplied) MCDVisualRestore(MCDMarketingContent);
+        if (MCDYellowApplied) MCDVisualRestore(MCDYellowContent);
+        MCDMarketingApplied=NO; MCDYellowApplied=NO;
+        MCDMarketingCell=nil; MCDYellowCell=nil; MCDMarketingContent=nil; MCDYellowContent=nil;
+        MCDPartyCard=nil; MCDCorpCard=nil; MCDCardParent=nil;
+        if(!MCDHomeState(w,top,NO))return;
+        NSMutableArray *party=[NSMutableArray array],*corp=[NSMutableArray array];
+        NSUInteger budget=6000; MCDPartyCandidates(top.viewIfLoaded,w,party,corp,&budget,0);
+        if (budget && party.count==1 && corp.count==1 && party[0]!=corp[0] &&
+            ((UIView *)party[0]).superview==((UIView *)corp[0]).superview) {
+            UIView *right=((UIView *)party[0]).superview; UITableViewCell *cell=MCDCell(right);
+            if (MCDMarketingShape(w,cell,right,party[0],corp[0])) {
+                MCDMarketingCell=cell; MCDMarketingContent=cell.contentView;
+                MCDPartyCard=party[0]; MCDCorpCard=corp[0]; MCDCardParent=right;
+            }
+        }
+    }
+    if (!MCDMarketingCell) { MCDLastFinding=@"等待首页整块营销区域匹配"; return; }
+    if (!MCDMarketingEnabled && MCDMarketingApplied) { MCDVisualRestore(MCDMarketingContent); MCDMarketingApplied=NO; }
+    if (MCDMarketingEnabled && !MCDMarketingApplied && !MCDMarketingContent.hidden) {
+        MCDMarketingApplied=MCDVisualHide(MCDMarketingContent);
+    }
+    if (MCDYellowApplied && !MCDYellowShape(w,MCDYellowCell,MCDMarketingCell)) {
+        MCDVisualRestore(MCDYellowContent);
+        MCDYellowApplied=NO; MCDYellowCell=nil; MCDYellowContent=nil;
+    }
+    if (!MCDYellowEnabled && MCDYellowApplied) { MCDVisualRestore(MCDYellowContent); MCDYellowApplied=NO; }
+    if (MCDYellowEnabled && !MCDYellowApplied) {
+        NSMutableArray<UITableViewCell *> *matches=[NSMutableArray array];
+        for (UIView *candidate in MCDMarketingCell.superview.subviews) {
+            if ([candidate isKindOfClass:UITableViewCell.class] && MCDLive(candidate,w) &&
+                MCDYellowShape(w,(UITableViewCell *)candidate,MCDMarketingCell)) [matches addObject:(UITableViewCell *)candidate];
+        }
+        if (matches.count==1 && !matches[0].contentView.hidden) {
+            MCDYellowCell=matches[0]; MCDYellowContent=MCDYellowCell.contentView;
+            MCDYellowApplied=MCDVisualHide(MCDYellowContent);
+        }
+    }
+    MCDLastFinding=[NSString stringWithFormat:@"整块营销区：%@；黄色点餐条：%@",
+        MCDMarketingApplied?@"已隐藏":(MCDMarketingEnabled?@"等待匹配":@"关闭"),
+        MCDYellowApplied?@"已隐藏":(MCDYellowEnabled?@"等待匹配":@"关闭")];
+}
+// Fixed public UI labels supplied by the owner; no arbitrary user/account text.
+static NSArray<NSString *> *MCDMyLabels(void) {
+    return @[@"我的徽章",@"我的奖品",@"麦当劳钱包",@"我的订单",@"我的收藏",
+        @"发票管理",@"我的地址",@"车辆管理",@"小组件",@"学生专属",@"宝贝管理",@"送卡券",@"兑换券",
+        @"投诉与建议",@"经营证照公示",@"条款与规则",@"设置"];
+}
+static NSMutableIndexSet *MCDMyEnabled;
+static NSMapTable<UIView *,NSNumber *> *MCDMyHidden;
+static void MCDRestoreMy(void) {
+    for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) MCDVisualRestore(v);
+    [MCDMyHidden removeAllObjects];
+}
+static void MCDMyTables(UIView *v,UIWindow *w,NSMutableArray<UITableView *> *out,NSUInteger depth,NSUInteger *budget) {
+    if (!v || depth>20 || !*budget || !MCDLive(v,w) || MCDSkipText(v)) return;
+    --*budget;
+    if ([v isKindOfClass:UITableView.class]) { [out addObject:(UITableView *)v]; return; }
+    for (UIView *child in v.subviews) MCDMyTables(child,w,out,depth+1,budget);
+}
+static NSUInteger MCDMyKnownLabel(NSString *name) {
+    return name.length<=16?[MCDMyLabels() indexOfObject:name]:NSNotFound;
+}
+static NSUInteger MCDMyListKind(UIWindow *w,UITableViewCell *cell) {
+    CGRect row=MCDRect(cell,w);
+    if (!MCDNearRect(row,row,0,0,440,57)) return NSNotFound;
+    NSUInteger kind=NSNotFound,arrow=0,back=0;
+    for (UIView *v in cell.contentView.subviews) {
+        CGRect f=MCDRect(v,w);
+        if ([v isKindOfClass:UILabel.class]) {
+            NSUInteger candidate=MCDMyKnownLabel(MCDTitle(v));
+            if (candidate>=5 && candidate< MCDMyLabels().count && fabs(CGRectGetMinX(f)-CGRectGetMinX(row)-30)<5 &&
+                fabs(CGRectGetMinY(f)-CGRectGetMinY(row)-15)<5 && fabs(CGRectGetHeight(f)-24)<5) {
+                if(kind!=NSNotFound)return NSNotFound; kind=candidate;
+            }
+        } else if ([v isKindOfClass:UIImageView.class] && MCDNearRect(f,row,394,15,16,16)) ++arrow;
+        else if ([v isMemberOfClass:UIView.class] && MCDNearRect(f,row,15,0,410,57)) ++back;
+    }
+    return arrow==1 && back==1?kind:NSNotFound;
+}
+static void MCDMyAdd(NSMutableDictionary<NSNumber *,UIView *> *targets,NSMutableSet<NSNumber *> *ambiguous,NSUInteger kind,UIView *v) {
+    if (!v || kind>=MCDMyLabels().count) return;
+    NSNumber *key=@(kind);
+    if (targets[key] && targets[key]!=v) { [ambiguous addObject:key]; [targets removeObjectForKey:key]; }
+    else if (![ambiguous containsObject:key]) targets[key]=v;
+}
+static void MCDMyCards(UIWindow *w,UITableViewCell *cell,NSMutableDictionary<NSNumber *,UIView *> *targets,NSMutableSet<NSNumber *> *ambiguous) {
+    CGRect row=MCDRect(cell,w);
+    if (MCDNearRect(row,row,0,0,440,72)) {
+        for (UIView *container in cell.contentView.subviews) {
+            if (!MCDNearRect(MCDRect(container,w),row,15,0,410,72)) continue;
+            NSMutableArray<UIView *> *pair=[NSMutableArray array]; NSUInteger kinds[2]={NSNotFound,NSNotFound};
+            for (UIView *card in container.subviews) {
+                CGRect f=MCDRect(card,w);
+                NSUInteger index=MCDNearRect(f,row,15,0,205,72)?0:(MCDNearRect(f,row,220,0,205,72)?1:NSNotFound);
+                if (index==NSNotFound || !MCDHasTap(card)) continue;
+                for (UIView *v in card.subviews) if ([v isKindOfClass:UILabel.class] && [MCDTitle(v) isEqualToString:MCDMyLabels()[3+index]]) {
+                    if(kinds[index]!=NSNotFound) return;
+                    kinds[index]=3+index; [pair addObject:card];
+                }
+            }
+            if (pair.count==2 && kinds[0]==3 && kinds[1]==4)
+                for (UIView *card in pair) {
+                    NSUInteger i=MCDNearRect(MCDRect(card,w),row,15,0,205,72)?3:4;
+                    MCDMyAdd(targets,ambiguous,i,card);
+                }
+        }
+    } else if (MCDNearRect(row,row,0,0,440,195)) {
+        UIView *cards[3]={nil,nil,nil};
+        for (UIView *card in cell.contentView.subviews) {
+            CGRect f=MCDRect(card,w); NSUInteger k=NSNotFound;
+            for (NSUInteger i=0;i<3;i++) if (MCDNearRect(f,row,(double[]){18,156,295}[i],44,128,147)) k=i;
+            if(k==NSNotFound || !MCDHasTap(card))continue;
+            NSUInteger backgrounds=0,icons=0;
+            for(UIView *v in card.subviews) if([v isKindOfClass:UIImageView.class]) {
+                CGRect q=MCDRect(v,w);
+                if(fabs(CGRectGetWidth(q)-128)<5 && fabs(CGRectGetHeight(q)-147)<5)++backgrounds;
+                if(fabs(CGRectGetWidth(q)-76)<5 && fabs(CGRectGetHeight(q)-76)<5)++icons;
+            }
+            if(backgrounds==1 && icons==1) { if(cards[k])return; cards[k]=card; }
+        }
+        if(cards[0]&&cards[1]&&cards[2]) for(NSUInteger i=0;i<3;i++) MCDMyAdd(targets,ambiguous,i,cards[i]);
+    }
+}
+static void MCDApplyMy(UIWindow *w,UIViewController *top) {
+    if (!MCDMyEnabled.count || MCDTabs(top).selectedIndex!=4) { MCDRestoreMy(); return; }
+    NSMutableArray<UITableView *> *tables=[NSMutableArray array]; NSUInteger budget=3000;
+    MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
+    if (!budget || tables.count!=1) { MCDRestoreMy(); return; }
+    NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
+    for (UITableViewCell *cell in tables[0].visibleCells) {
+        NSUInteger kind=MCDMyListKind(w,cell);
+        if(kind!=NSNotFound) MCDMyAdd(targets,ambiguous,kind,cell.contentView);
+        else MCDMyCards(w,cell,targets,ambiguous);
+    }
+    if (!MCDMyHidden) MCDMyHidden=[NSMapTable weakToStrongObjectsMapTable];
+    // When a cell is recycled or its switch turned off, undo only our own
+    // visibility change. No UITableView model, data source or row count changes.
+    for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) {
+        NSNumber *kind=[MCDMyHidden objectForKey:v];
+        if (targets[kind]!=v || ![MCDMyEnabled containsIndex:kind.unsignedIntegerValue] || !MCDVisualBound(v)) {
+            MCDVisualRestore(v); [MCDMyHidden removeObjectForKey:v];
+        }
+    }
+    [targets enumerateKeysAndObjectsUsingBlock:^(NSNumber *kind,UIView *v,__unused BOOL *stop){
+        if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue] && !v.hidden && ![MCDMyHidden objectForKey:v]) {
+            if(MCDVisualHide(v)) [MCDMyHidden setObject:kind forKey:v];
+        }
+    }];
+}
+// Optional two-slot experiment, not a replacement navigation controller.
+// The exact original native hit controls are moved with their visible icons.
+// Original selection model and recognizers remain intact; mismatch rolls back.
+static BOOL MCDTwoTabEnabled=NO;
+static __weak UITabBar *MCDPreviewBar;
+static NSArray<NSArray<UIView *> *> *MCDPreviewRow;
+static NSArray<UITabBarItem *> *MCDPreviewItems;
+static NSArray<NSValue *> *MCDOriginalFrames,*MCDDesiredFrames;
+static NSString *MCDTabFinding=@"未开启";
+static CGRect MCDPreviewGlobalFrame,MCDPreviewBounds;
+static BOOL MCDRectEqual(CGRect a,CGRect b) {
+    return fabs(a.origin.x-b.origin.x)<1 && fabs(a.origin.y-b.origin.y)<1 &&
+        fabs(a.size.width-b.size.width)<1 && fabs(a.size.height-b.size.height)<1;
+}
+static void MCDRestoreTabs(void) {
+    if (MCDPreviewRow && MCDPreviewBar) {
+        NSArray *all=[MCDPreviewRow.firstObject arrayByAddingObjectsFromArray:MCDPreviewRow.lastObject];
+        for(NSUInteger i=0;i<all.count;i++){
+            UIView *v=all[i];
+            if(v.superview!=MCDPreviewBar)continue;
+            NSUInteger slot=i%5;
+            if(slot>0&&slot<4) v.hidden=NO;
+            else if(MCDRectEqual(v.frame,[MCDDesiredFrames[i] CGRectValue])) v.frame=[MCDOriginalFrames[i] CGRectValue];
+        }
+    }
+    MCDPreviewRow=nil; MCDPreviewBar=nil; MCDPreviewItems=nil; MCDOriginalFrames=nil; MCDDesiredFrames=nil;
+}
+static BOOL MCDPreviewValid(UIWindow *w,UIViewController *top) {
+    UITabBarController *tabs=MCDTabs(top); UITabBar *bar=tabs.tabBar;
+    if (!MCDPreviewRow || !w || !MCDLive(bar,w) || bar!=MCDPreviewBar ||
+        tabs.viewControllers.count!=5 || ![bar.items isEqualToArray:MCDPreviewItems] ||
+        (tabs.selectedIndex!=0 && tabs.selectedIndex!=4) || bar.selectedItem!=bar.items[tabs.selectedIndex]) return NO;
+    if(!MCDRectEqual(MCDRect(bar,w),MCDPreviewGlobalFrame)||!MCDRectEqual(bar.bounds,MCDPreviewBounds))return NO;
+    for(NSUInteger i=0;i<5;i++) if(tabs.viewControllers[i].tabBarItem!=bar.items[i])return NO;
+    NSArray *all=[MCDPreviewRow.firstObject arrayByAddingObjectsFromArray:MCDPreviewRow.lastObject];
+    for (NSUInteger i=0;i<10;i++) {
+        UIView *v=all[i]; NSUInteger slot=i%5;
+        if(v.superview!=bar || ((slot>0&&slot<4)?!v.hidden:v.hidden))return NO;
+        if((slot==0||slot==4) && !MCDRectEqual(v.frame,[MCDDesiredFrames[i] CGRectValue]))return NO;
+    }
+    if(MCDItemLabel(MCDPreviewRow.firstObject[0],w)!=MCD_HOME || MCDItemLabel(MCDPreviewRow.firstObject[4],w)!=MCD_MINE)return NO;
+    CGRect r=MCDRect(bar,w);
+    for(int side=0;side<2;side++) {
+        UIView *native=MCDPreviewRow.lastObject[side?4:0];
+        if(!MCDLive(native,w)||!native.userInteractionEnabled||![(UIControl *)native isEnabled])return NO;
+        CGRect f=MCDRect(native,w);
+        CGFloat xs[]={0.015,0.125,0.25,0.375,0.485};
+        CGFloat ys[]={CGRectGetMinY(f)+2,CGRectGetMidY(f),CGRectGetMaxY(f)-2};
+        for(int sample=0;sample<5;sample++) for(int level=0;level<3;level++) {
+            CGFloat x=CGRectGetMinX(r)+CGRectGetWidth(r)*(side*0.5+xs[sample]);
+            if(!MCDInside([w hitTest:CGPointMake(x,ys[level]) withEvent:nil],native))return NO;
+        }
+    }
+    return YES;
+}
+static NSArray<NSArray<UIView *> *> *MCDActiveRow(UIWindow *w,UIViewController *top) {
+    if (MCDPreviewRow) return MCDPreviewValid(w,top)?MCDPreviewRow:nil;
+    return MCDNativeRow(w,top);
+}
+static BOOL MCDApplyTwoTabs(UIWindow *w,UIViewController *top,NSArray<NSArray<UIView *> *> *row) {
+    if (!MCDTwoTabEnabled || !row || MCDPreviewRow || row.firstObject.count!=5 || row.lastObject.count!=5)return NO;
+    UITabBarController *tabs=MCDTabs(top); UITabBar *bar=tabs.tabBar;
+    NSArray *all=[row.firstObject arrayByAddingObjectsFromArray:row.lastObject];
+    NSMutableArray *original=[NSMutableArray array],*desired=[NSMutableArray array];
+    CGFloat width=CGRectGetWidth(bar.bounds),left=CGRectGetMinX(bar.bounds);
+    if(width<=0)return NO;
+    MCDPreviewRow=row; MCDPreviewBar=bar; MCDPreviewItems=[bar.items copy];
+    MCDPreviewGlobalFrame=MCDRect(bar,w); MCDPreviewBounds=bar.bounds;
+    for (NSUInteger i=0;i<10;i++) {
+        UIView *v=all[i]; CGRect f=v.frame; [original addObject:[NSValue valueWithCGRect:f]];
+        NSUInteger slot=i%5;
+        if(slot==0||slot==4) {
+            if(i<5) f.origin.x=left+width*(slot==0?0.25:0.75)-CGRectGetWidth(f)/2;
+            else { f.origin.x=left+width*(slot==0?0:0.5); f.size.width=width/2; }
+        }
+        [desired addObject:[NSValue valueWithCGRect:f]];
+    }
+    MCDOriginalFrames=original; MCDDesiredFrames=desired;
+    for(NSUInteger i=0;i<10;i++){
+        UIView *v=all[i]; NSUInteger slot=i%5;
+        if(slot>0&&slot<4)v.hidden=YES; else v.frame=[desired[i] CGRectValue];
+    }
+    if(!MCDPreviewValid(w,top)){
+        MCDRestoreTabs(); MCDTwoTabEnabled=NO; MCDTabFinding=@"命中测试不符，已还原原底栏"; return NO;
+    }
+    MCDTabFinding=@"两项视觉及命中通过，仍须验证真实切页"; return YES;
 }
 static void MCDDetachMine(void) {
     if (MCDMinePress.view) [MCDMinePress.view removeGestureRecognizer:MCDMinePress];
     MCDMinePress=nil; MCDMineControl=nil;
 }
 static void MCDRefreshBinding(void);
+static void MCDResetAll(void) {
+    MCDMarketingEnabled=NO; MCDYellowEnabled=NO; MCDShortcutsEnabled=NO; MCDTwoTabEnabled=NO;
+    [MCDMyEnabled removeAllIndexes]; MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs();
+    for(UIView *v in MCDHiddenRecords.keyEnumerator.allObjects) MCDVisualRestore(v);
+    MCDLastFinding=@"已还原"; MCDTabFinding=@"未开启";
+}
+@interface MCDLab13Settings : UITableViewController
+@end
+@implementation MCDLab13Settings
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title=@"麦当劳 UI 实验 13：界面精简";
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+        target:self action:@selector(closeSettings)];
+    self.tableView.rowHeight=52;
+}
+- (void)closeSettings { [self.navigationController dismissViewControllerAnimated:YES completion:nil]; }
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 4; }
+- (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section==0) return 3; if(section==1)return 1; if(section==2)return 1+(NSInteger)MCDMyLabels().count; return 2;
+}
+- (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return @[@"首页隐藏",@"底栏实验",@"我的页独立隐藏",@"诊断与还原"][section];
+}
+- (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if(section==0)return @"仅隐藏控件显示，保留原高度及原导航。空白区域可能仍受原表格手势影响，请勿点击。";
+    if(section==1)return [@"仅保留首页／我的，均分视觉和实际点击区域。原导航不变，布局不匹配自动还原。请先测试普通单击。 " stringByAppendingString:MCDTabFinding];
+    if(section==2)return @"建议保留钱包、订单、地址和设置。顶部优惠活动目前仅截图确认，需在我的页顶部采集后定位。所有开关默认关闭，保留原布局；空白位置可能仍接收原表格点击。";
+    return @"进入手动诊断会先还原，导出结构不包含个人数据。";
+}
+- (void)changed:(UISwitch *)control {
+    NSInteger tag=control.tag; BOOL on=control.on;
+    if(tag==1){ MCDShortcutsEnabled=on; if(!on)MCDRestoreShortcuts(); }
+    else if(tag==2){ MCDMarketingEnabled=on; if(!on && MCDMarketingApplied){ MCDVisualRestore(MCDMarketingContent); MCDMarketingApplied=NO; } }
+    else if(tag==3){ MCDYellowEnabled=on; if(!on && MCDYellowApplied){ MCDVisualRestore(MCDYellowContent); MCDYellowApplied=NO; } }
+    else if(tag==4){ MCDTwoTabEnabled=on; if(!on){ MCDRestoreTabs(); MCDTabFinding=@"未开启"; } }
+    else if(tag>=100 && tag<100+(NSInteger)MCDMyLabels().count) {
+        if(!MCDMyEnabled)MCDMyEnabled=[NSMutableIndexSet indexSet];
+        NSUInteger kind=(NSUInteger)(tag-100);
+        if(on)[MCDMyEnabled addIndex:kind];
+        else {
+            [MCDMyEnabled removeIndex:kind];
+            for(UIView *v in MCDMyHidden.keyEnumerator.allObjects)
+                if([[MCDMyHidden objectForKey:v] unsignedIntegerValue]==kind){MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];}
+        }
+    }
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MCD13"];
+    if(!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"MCD13"];
+    cell.textLabel.textColor=UIColor.labelColor; cell.textLabel.font=[UIFont systemFontOfSize:16]; cell.accessoryView=nil;
+    cell.selectionStyle=UITableViewCellSelectionStyleNone; cell.accessoryType=UITableViewCellAccessoryNone;
+    NSString *title=nil; BOOL on=NO; NSInteger tag=0;
+    if(path.section==0){
+        title=@[@"甜品站等五项快捷入口",@"整块营销／餐厅区域",@"底部黄色点餐条"][path.row];
+        tag=path.row+1; on=path.row==0?MCDShortcutsEnabled:path.row==1?MCDMarketingEnabled:MCDYellowEnabled;
+    } else if(path.section==1){title=@"仅保留首页和我的（均分实验）";on=MCDTwoTabEnabled;tag=4;}
+    else if(path.section==2){
+        if(path.row==0) { title=@"顶部优惠活动（待定位）"; cell.textLabel.textColor=UIColor.secondaryLabelColor; }
+        else {NSUInteger i=(NSUInteger)path.row-1; title=MCDMyLabels()[i]; on=[MCDMyEnabled containsIndex:i];tag=100+(NSInteger)i;}
+    } else {
+        title=path.row==0?@"开始手动诊断":@"全部还原"; cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+        cell.textLabel.textColor=path.row==0?UIColor.systemBlueColor:UIColor.systemRedColor; cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    }
+    cell.textLabel.text=title;
+    if(tag) { UISwitch *sw=[UISwitch new]; sw.tag=tag; sw.on=on; sw.accessibilityLabel=title;
+        [sw addTarget:self action:@selector(changed:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView=sw; }
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    if(path.section!=3)return;
+    MCDResetAll();
+    if(path.row==0) [self.navigationController dismissViewControllerAnimated:YES completion:^{MCDArm();}];
+    else [self.tableView reloadData];
+}
+@end
 static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
     if (generation!=MCDMenuGeneration || MCDArmed || MCDSettings.presentingViewController ||
         UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
@@ -780,23 +1213,12 @@ static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
     UITabBarController *tabs=MCDTabs(top);
     if (!tabs || MCDSensitiveController(top) || tabs.viewControllers.count!=5 || (tabs.selectedIndex!=0 && tabs.selectedIndex!=4) ||
         MCDRequestedControl.superview!=tabs.tabBar) return;
-    NSArray<NSArray<UIView *> *> *verified=MCDNativeRow(w,top);
+    NSArray<NSArray<UIView *> *> *verified=MCDActiveRow(w,top);
     if (verified.lastObject.lastObject!=MCDRequestedControl) return;
-    NSString *msg=[NSString stringWithFormat:@"长按底栏「我的」成功。\n派对/团餐预览：%@\n%@\n底栏暂不隐藏，先验证正常单击与长按入口。",
-        MCDPartyEnabled?@"开启":@"关闭",MCDLastFinding];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 12：界面精简" message:msg preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:MCDPartyEnabled?@"还原派对／团餐":@"预览隐藏派对／团餐" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
-        MCDPartyEnabled=!MCDPartyEnabled; if(!MCDPartyEnabled) MCDRestoreParty();
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"开始手动诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
-        MCDPartyEnabled=NO; MCDRestoreParty();
-        MCDArm();
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"全部还原" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *act){
-        MCDPartyEnabled=NO; MCDRestoreParty(); MCDLastFinding=@"已还原";
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-    MCDSettings=a; [top presentViewController:a animated:YES completion:nil];
+    MCDLab13Settings *settings=[[MCDLab13Settings alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:settings];
+    nav.modalPresentationStyle=UIModalPresentationFormSheet;
+    MCDSettings=nav; [top presentViewController:nav animated:YES completion:nil];
 }
 @interface MCDLab12Entry : NSObject <UIGestureRecognizerDelegate>
 - (void)pressed:(UILongPressGestureRecognizer *)g;
@@ -805,7 +1227,7 @@ static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
     UITabBarController *tabs=MCDTabs(top);
-    NSArray<NSArray<UIView *> *> *row=MCDNativeRow(w,top);
+    NSArray<NSArray<UIView *> *> *row=MCDActiveRow(w,top);
     return row.lastObject.lastObject==MCDMineControl && !MCDKeyboard && UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
         top && ![top isKindOfClass:UIAlertController.class] && ![top isKindOfClass:UIActivityViewController.class] &&
         g==MCDMinePress && g.view==MCDMineControl && MCDLive(g.view,w) && !MCDArmed &&
@@ -832,13 +1254,18 @@ static void MCDRefreshBinding(void) {
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
     if (MCDArmed || !top || MCDSensitiveController(top) ||
         UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) {
-        if (MCDPartyApplied) { MCDRestoreParty(); MCDPartyEnabled=NO; }
+        MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs();
         MCDDetachMine(); return;
     }
-    NSArray<NSArray<UIView *> *> *row=MCDNativeRow(w,top);
+    if (MCDPreviewRow && (!MCDTwoTabEnabled || !MCDPreviewValid(w,top))) {
+        MCDRestoreTabs(); MCDTwoTabEnabled=NO; MCDTabFinding=@"底栏布局变化，已还原";
+    }
+    NSArray<NSArray<UIView *> *> *row=MCDActiveRow(w,top);
+    if (MCDTwoTabEnabled && row && !MCDPreviewRow) MCDApplyTwoTabs(w,top,row);
+    row=MCDActiveRow(w,top);
     UIControl *mine=(UIControl *)row.lastObject.lastObject;
     if (!row || !mine) {
-        if (MCDPartyApplied) { MCDRestoreParty(); MCDPartyEnabled=NO; }
+        MCDRestoreHome(); MCDRestoreMy(); MCDRestoreTabs(); MCDTwoTabEnabled=NO;
         MCDDetachMine(); return;
     }
     if (MCDMineControl!=mine || MCDMinePress.view!=mine) {
@@ -851,7 +1278,7 @@ static void MCDRefreshBinding(void) {
         MCDMinePress.delaysTouchesBegan=NO; MCDMinePress.delaysTouchesEnded=NO; MCDMinePress.cancelsTouchesInView=YES;
         [mine addGestureRecognizer:MCDMinePress];
     }
-    MCDApplyParty(w,top);
+    MCDApplyHome(w,top); MCDApplyShortcuts(w,top); MCDApplyMy(w,top);
 }
 static void MCDStartBinding(void) {
     if (!MCDBindingTimer) {
@@ -878,9 +1305,9 @@ __attribute__((constructor)) static void MCDStart(void) {
             }
             NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDStartBinding(); MCDRefreshPanel(); }];
+                usingBlock:^(__unused NSNotification *note){ MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab13Settings.class]) [((MCDLab13Settings *)controller).tableView reloadData]; } }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; [MCDBindingTimer invalidate]; MCDBindingTimer=nil; MCDPartyEnabled=NO; MCDRestoreParty(); MCDDetachMine(); MCDPanel.hidden=YES; }];
+                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; [MCDBindingTimer invalidate]; MCDBindingTimer=nil; MCDResetAll(); MCDDetachMine(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDRefreshBinding(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue

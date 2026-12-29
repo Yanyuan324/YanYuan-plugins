@@ -146,5 +146,16 @@ int main(void) {
         assert(mcd_native_entry_allowed(realRow,5,selected,flags&1,flags&2,flags&4)==(flags==7&&(selected==0||selected==4)));
     assert(!mcd_native_entry_allowed(realRow,4,0,true,true,true));
     realRow[4]=MCD_MALL; assert(!mcd_native_entry_allowed(realRow,5,0,true,true,true));
-    puts("V12 confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    assert(mcd_ui_label("我的徽章")==49 && mcd_ui_label("条款与规则")==64 && mcd_ui_label("后天")==67);
+    assert(mcd_reference_rect(440,258,48,164,112,258,48,164,112));
+    assert(mcd_reference_rect(440,293,1,129,53,293,1,129,53));
+    assert(mcd_reference_rect(440,0,159,440,401,0,159,440,401));
+    assert(!mcd_reference_rect(440,0,0,440,401,0,159,440,401));
+    assert(!mcd_reference_rect(440,258,48,229,112,258,48,164,112));
+    assert(!mcd_reference_rect(800,258,48,164,112,258,48,164,112));
+    assert(mcd_reference_rect(440,15,15,410,386,15,15,410,386));
+    assert(mcd_reference_rect(440,0,0,440,91,0,0,440,91));
+    assert(mcd_reference_rect(440,156,44,128,147,156,44,128,147));
+    assert(mcd_reference_rect(440,0,0,440,57,0,0,440,57));
+    puts("V13 home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

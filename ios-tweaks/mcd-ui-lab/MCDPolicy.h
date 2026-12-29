@@ -126,9 +126,17 @@ static inline int mcd_ui_label(const char *s) {
     if (setting) for(unsigned i=0;i<MCD_SETTINGS_COUNT;i++) if(setting==(1u<<i)) return 10+i;
     static const char *const known[]={"设置","麦乐送","到店取餐","甜品站","麦咖啡","麦麦日历","亲子乐园",
         "车道取餐","派对预定","派对预订","企业团餐","更多优惠","去领取","领券","会员日领券",
-        "麦当劳APP更便宜！","麦当劳APP更便宜!","麦当劳APP更便宜","我的优惠券"};
+        "麦当劳APP更便宜！","麦当劳APP更便宜!","麦当劳APP更便宜","我的优惠券",
+        "我的徽章","我的奖品","麦当劳钱包","我的订单","我的收藏","发票管理","我的地址","车辆管理","小组件","学生专属","宝贝管理","送卡券","兑换券","投诉与建议","经营证照公示","条款与规则","今日可用","明天","后天"};
     for(unsigned i=0;i<sizeof known/sizeof *known;i++) if(!strcmp(s,known[i])) return 30+i;
     return 0;
+}
+// Match a known rect relative to its row, using the verified 440pt layout.
+static inline bool mcd_reference_rect(double baseWidth,double dx,double dy,double actualW,double actualH,
+                                      double x,double y,double expectedW,double expectedH) {
+    double k=baseWidth/440.0;
+    return isfinite(k) && k>=0.85 && k<=1.15 &&
+        fabs(dx-x*k)<=5 && fabs(dy-y*k)<=5 && fabs(actualW-expectedW*k)<=5 && fabs(actualH-expectedH*k)<=5;
 }
 static inline double mcd_preview_center(double width, bool mine) {
     return width*(mine ? 0.75 : 0.25);
