@@ -1526,7 +1526,7 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
     if(MCDMyDelegate && (MCDMyDelegate.invalid || !MCDMyDelegate.table ||
        MCDMyDelegate.table.delegate!=MCDMyDelegate || MCDMyDelegate.table.dataSource!=MCDMyDelegate.source ||
        !MCDInside(MCDMyDelegate.table,mine.viewIfLoaded)))MCDRestoreMy();
-    for(UIView *v in MCDMyHidden.keyEnumerator.allObjects)if(!MCDInside(v,mine.viewIfLoaded)){MCDRestoreMy();break;}
+    for(UIView *v in MCDMyHidden.keyEnumerator.allObjects)if(!MCDInside(v,mine.viewIfLoaded)||!MCDVisualBound(v)){MCDRestoreMy();break;}
     return YES;
 }
 static void MCDRefreshBinding(void) {

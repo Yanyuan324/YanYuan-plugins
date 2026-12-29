@@ -18,7 +18,6 @@ private final class MCDNativeTabState: ObservableObject {
     var glassFrames: [Int: CGRect] = [:]
     private let selectAction: (Int) -> Void
     var settingsAction: (() -> Void)?
-    private var suppressMineTapUntil = Date.distantPast
     init(items: [Item], selected: Int, selectAction: @escaping (Int) -> Void) {
         self.items = items
         self.selection = selected
@@ -31,12 +30,10 @@ private final class MCDNativeTabState: ObservableObject {
     }
     func request(_ index: Int) {
         guard items.contains(where: { $0.id == index }) else { return }
-        if index == items.last?.id && Date() < suppressMineTapUntil { return }
         selectAction(index)
     }
     func requestSettings(_ index: Int) {
         guard index == items.last?.id, let settingsAction else { return }
-        suppressMineTapUntil = Date().addingTimeInterval(1.0)
         settingsAction()
     }
     func update(_ index: Int) {
@@ -68,14 +65,30 @@ private struct MCDGlassTabsView: View {
         .background(model.selection == item.id ? Color.primary.opacity(0.075) : Color.clear, in: Capsule())
     }
     @ViewBuilder private func glassButton(_ item: MCDNativeTabState.Item) -> some View {
-        let button = Button { model.request(item.id) } label: { label(item) }
-            .buttonStyle(.plain)
-            .accessibilityLabel(item.title)
-            .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
         if item.id == model.items.last?.id {
-            button.simultaneousGesture(LongPressGesture(minimumDuration: 0.8, maximumDistance: 12)
-                .onEnded { _ in model.requestSettings(item.id) })
-        } else { button }
+            // One exclusive gesture owns the physical touch; a successful
+            // hold must never produce a subsequent ordinary tab activation.
+            label(item)
+                .highPriorityGesture(LongPressGesture(minimumDuration: 0.8, maximumDistance: 12)
+                    .exclusively(before: TapGesture())
+                    .onEnded { result in
+                        switch result {
+                        case .first(true): model.requestSettings(item.id)
+                        case .second: model.request(item.id)
+                        default: break
+                        }
+                    })
+                .accessibilityLabel(item.title)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
+                .accessibilityAction { model.request(item.id) }
+                .accessibilityAction(named: Text("插件设置")) { model.requestSettings(item.id) }
+        } else {
+            Button { model.request(item.id) } label: { label(item) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+                .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
+        }
     }
     var body: some View {
         GeometryReader { proxy in
