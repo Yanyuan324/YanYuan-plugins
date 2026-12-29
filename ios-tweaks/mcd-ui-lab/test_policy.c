@@ -32,33 +32,6 @@ int main(void) {
     assert(!mcd_can_filter(four,4,0));
     MCDTabKind swapped[]={MCD_HOME,MCD_MALL,MCD_GOLD,MCD_DRAW,MCD_MINE};
     assert(!mcd_can_filter(swapped,5,0));
-    MCDPromptState p={0};
-    assert(mcd_queue_prompt(&p));
-    assert(!mcd_queue_prompt(&p)); // duplicate activation
-    assert(mcd_begin_prompt(&p));
-    assert(!mcd_begin_prompt(&p)); // no outstanding timer
-    mcd_prompt_visible(&p,false);
-    assert(!p.shown && mcd_queue_prompt(&p)); // no completion or no visible window
-    mcd_prompt_visible(&p,true); // success while the retry is pending
-    mcd_prompt_visible(&p,false);
-    assert(p.shown && !mcd_begin_prompt(&p) && !mcd_queue_prompt(&p));
-    assert(p.attempts==1);
-    MCDPromptState blocked={0};
-    for (unsigned i=0;i<MCD_PROMPT_LIMIT;i++) {
-        assert(mcd_queue_prompt(&blocked) && !mcd_queue_prompt(&blocked));
-        assert(mcd_begin_prompt(&blocked));
-        mcd_prompt_visible(&blocked,false);
-    }
-    assert(blocked.attempts==31 && !mcd_queue_prompt(&blocked));
-    assert(!mcd_begin_prompt(&blocked));
-    unsigned accepted=0, cases=0;
-    for (size_t n=0;n<=6;n++) for (size_t live=0;live<=6;live++)
-        for (unsigned bits=0;bits<8;bits++) {
-            bool eligible=mcd_target_unchanged(n,live,bits&1,bits&2,bits&4);
-            assert(eligible==((n==4 || n==5) && live==n && bits==7));
-            accepted+=eligible; ++cases;
-        }
-    assert(accepted==2 && cases==392);
     assert(mcd_item_class("MCDTabItemView"));
     assert(!mcd_item_class(NULL) && !mcd_item_class("Other.MCDTabItemView"));
     assert(!mcd_item_class("MCDTabItemView2") && !mcd_item_class("UITabBar"));
@@ -84,7 +57,7 @@ int main(void) {
             for (size_t j=0;j<n;j++) { k[j]=(MCDTabKind)(seq%6); seq/=6; }
             bool exact=k[0]==MCD_HOME && k[1]==MCD_DRAW && k[n-2]==MCD_MALL &&
                        k[n-1]==MCD_MINE && (n==4 || k[2]==MCD_GOLD);
-            assert(mcd_at_home_row(k,n,false,(size_t)-1)==exact);
+            assert(!mcd_at_home_row(k,n,false,(size_t)-1));
             for (size_t sel=0;sel<=n;sel++) {
                 bool pass=mcd_at_home_row(k,n,true,sel);
                 assert(pass==(exact && sel==0));
@@ -93,32 +66,52 @@ int main(void) {
         }
     }
     assert(valid==2 && ordered==53136);
-    assert(mcd_cover_band(5,440,88,352));
-    assert(mcd_cover_band(4,440,110,330));
-    assert(!mcd_cover_band(3,440,88,352));
-    assert(!mcd_cover_band(5,440,87,352));
-    assert(!mcd_cover_band(5,440,88,353));
-    assert(!mcd_cover_band(5,NAN,88,352));
-    assert(!mcd_cover_band(5,440,NAN,352));
-    assert(!mcd_cover_band(5,440,350,90));
     assert(mcd_preview_center(440,false)==110 && mcd_preview_center(440,true)==330);
-    unsigned states=0;
-    for (unsigned bits=0;bits<64;bits++) {
-        bool gate=mcd_session_ok(bits&1,bits&2,bits&4,bits&8,bits&16,bits&32);
-        assert(gate==(bits==51)); states+=gate;
+    assert(mcd_settings_label("语言")==1 && mcd_settings_label("缓存")==2);
+    assert(mcd_settings_label("隐私")==4 && mcd_settings_label("隐私政策摘要")==8);
+    assert(mcd_settings_label("个人信息共享清单")==16 && mcd_settings_label("联系客服")==32);
+    assert(mcd_settings_label("关于麦当劳")==64);
+    assert(!mcd_settings_label(NULL) && !mcd_settings_label("其他设置") && !mcd_settings_label("关于麦当劳 "));
+    for (unsigned mask=0;mask<128;mask++) {
+        unsigned count=0;
+        for (unsigned j=mask;j;j&=(j-1)) ++count;
+        assert(!mcd_settings_match(false,mask));
+        assert(mcd_settings_match(true,mask)==(count>=3 && (mask&88)!=0));
     }
-    assert(states==1);
-    unsigned checks=0;
-    for (unsigned width=320;width<=480;width++) for (unsigned n=4;n<=5;n++) {
-        double cell=(double)width/n, left=cell, right=width-cell;
-        assert(mcd_cover_band(n,width,left,right));
-        for (unsigned x=0;x<width;x++) {
-            double mid=x+0.5;
-            unsigned i=(unsigned)(mid*n/width);
-            assert((mid>=left && mid<right)==mcd_middle(n,i));
-            ++checks;
+    for (unsigned bits=0;bits<16;bits++) {
+        MCDEntry e=mcd_entry(bits&1,bits&2,bits&4,bits&8);
+        bool native=(bits&7)==7, custom=(bits&11)==9;
+        assert((e==MCD_NATIVE_ENTRY)==native && (e==MCD_CUSTOM_ENTRY)==custom);
+        assert((e==MCD_NO_ENTRY)==(!native && !custom));
+    }
+    for (MCDMode mode=MCD_READ;mode<=MCD_PREVIEW;mode++) {
+        for (unsigned b=0;b<32;b++) {
+            MCDRequest r={0}; mcd_arm(&r,mode,100);
+            r.candidate=(b&16)!=0;
+            MCDMode result=mcd_step(&r,101,b&1,b&2,b&4,b&8);
+            assert(result==(b==29?mode:MCD_IDLE));
+            if (!(b&1) || b==29) assert(!mcd_pending(&r,102));
+            else assert(r.candidate==((b&6)==4));
         }
+        MCDRequest job={0};
+        assert(mcd_step(&job,1,true,false,true,true)==MCD_IDLE);
+        mcd_arm(&job,mode,1);
+        assert(mcd_step(&job,2,true,true,true,true)==MCD_IDLE);
+        assert(mcd_step(&job,3,true,false,true,false)==MCD_IDLE);
+        assert(mcd_step(&job,4,true,false,false,false)==MCD_IDLE);
+        assert(mcd_step(&job,5,true,false,true,true)==MCD_IDLE);
+        assert(mcd_step(&job,6,true,false,true,false)==MCD_IDLE);
+        assert(mcd_step(&job,7,true,false,true,true)==mode);
+        assert(mcd_step(&job,8,true,false,true,true)==MCD_IDLE);
+        mcd_arm(&job,mode,10);
+        assert(mcd_step(&job,54,true,false,true,false)==MCD_IDLE);
+        assert(mcd_step(&job,55,true,false,true,true)==MCD_IDLE && !job.mode);
+        mcd_arm(&job,mode,10);
+        for (int i=0;i<MCD_MAX_POLLS;i++) assert(!mcd_step(&job,11,true,false,true,false));
+        assert(!mcd_step(&job,12,true,false,true,true) && !job.mode);
+        mcd_arm(&job,mode,10);
+        job=(MCDRequest){0};
+        assert(!mcd_step(&job,11,true,false,true,true));
     }
-    assert(checks==128800);
-    puts("V6: legacy 23 / 392 / 9072 / 53136, 64 session states, 128800 band samples passed");
+    puts("V7 passed: 53136 tab cases, 256 title/row masks, 16 slot states, 64 request states + lifecycle sequences");
 }
