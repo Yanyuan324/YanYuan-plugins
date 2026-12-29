@@ -13,7 +13,11 @@ concurrency:
 jobs:
   build:
     if: github.actor == github.repository_owner && github.event.repository.private == false
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +32,7 @@ jobs:
       - name: Upload compiled test artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MCDUILab-7.0.480-arm64
+          name: MCDUILab-7.0.480-arm64-${{ matrix.runner }}
           path: |
             ios-tweaks/mcd-ui-lab/dist/MCDUILab.dylib
             ios-tweaks/mcd-ui-lab/dist/SHA256.txt
