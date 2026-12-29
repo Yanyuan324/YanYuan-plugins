@@ -58,6 +58,11 @@ static inline bool mcd_native_compact_allowed(const MCDTabKind *k,size_t n,size_
 static inline bool mcd_compact_progress(size_t previous,size_t current,unsigned pass) {
     return pass<13&&current>previous&&current<=13;
 }
+// Dirty events are consumed only on the two original endpoint slots.
+static inline unsigned mcd_dirty_endpoint(size_t n,size_t selected){
+    if(n!=4&&n!=5)return 0;
+    return selected==0?1u:selected==n-1?2u:0u;
+}
 // Entry and request policy. A request is local to one foreground window.
 enum { MCD_SETTINGS_COUNT=7, MCD_MAX_POLLS=36 };
 static inline unsigned mcd_settings_label(const char *s) {

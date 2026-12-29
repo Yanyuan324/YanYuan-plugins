@@ -16,6 +16,7 @@
 #error Define MCD_TARGET_BUILD with the authorized exact app build.
 #endif
 
+#include "MCDBadgeNet.inc"
 #include "MCDAdFilter.inc"
 
 static BOOL MCDSkipText(UIView *v);
@@ -787,6 +788,7 @@ static UITableView *MCDTableForCell(UITableViewCell *cell) {
     return nil;
 }
 static BOOL MCDVisualBound(UIView *v) {
+    if(!v)return NO;
     MCDLab13HiddenRecord *record=[MCDHiddenRecords objectForKey:v];
     return record && v.hidden && record.cell && record.table && record.path &&
         MCDCell(v)==record.cell && MCDTableForCell(record.cell)==record.table &&
@@ -895,8 +897,9 @@ static void MCDApplyShortcuts(UIWindow *w,UIViewController *top) {
         MCDShortcutsApplied=MCDVisualHide(MCDShortcutsContent);
     }
 }
+static void MCDRestoreHomeTableObservation(void);
 static void MCDRestoreHome(void) {
-    MCDRestoreShortcuts();
+    MCDRestoreHomeTableObservation();MCDRestoreShortcuts();
     // Restore only our own changed cell content objects, not unrelated cells.
     if (MCDMarketingApplied) MCDVisualRestore(MCDMarketingContent);
     if (MCDYellowApplied) MCDVisualRestore(MCDYellowContent);
@@ -1137,6 +1140,8 @@ static NSArray<NSNumber *> *MCDTableSignature(UITableView *table) {
         [counts addObject:@([table numberOfRowsInSection:section])];
     return counts;
 }
+static Class MCDScopedTableClass;
+static void MCDMarkEndpointDirty(UIViewController *root);
 static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *cell,NSIndexPath *path);
 @interface MCDLab14MyDelegate : NSObject <UITableViewDelegate>
 @property(nonatomic,strong) id<UITableViewDelegate> original;
@@ -1150,6 +1155,7 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
 @property(nonatomic,copy) NSArray<NSNumber *> *signature;
 @property(nonatomic,copy) NSSet<NSIndexPath *> *hiddenPaths;
 @property(nonatomic) BOOL invalid;
+- (BOOL)validIdentity:(UITableView *)table;
 - (BOOL)validForGeometryCallbacks:(UITableView *)table;
 - (BOOL)validForCallbacks:(UITableView *)table;
 - (BOOL)validFor:(UITableView *)table;
@@ -1160,15 +1166,18 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
 // UIKit calls these delegate methods while building its internal row data.
 // Never query table.numberOfSections/numberOfRows here: the crash log showed
 // that doing so re-enters estimatedHeightForRow and exhausts the stack.
-- (BOOL)validForGeometryCallbacks:(UITableView *)table {
+- (BOOL)validIdentity:(UITableView *)table {
     // Read-only known heights stay stable during a system snapshot. The
     // foreground mutation/selection checks are separate and remain active-only.
     UITabBarController *tabs=self.tabs;
     UIViewController *last=tabs.viewControllers.lastObject;
     UIViewController *root=[last isKindOfClass:UINavigationController.class]?((UINavigationController *)last).viewControllers.firstObject:last;
-    return !self.invalid && self.original && self.source && table==self.table && table.delegate==self &&
+    return self.original && self.source && table==self.table && object_getClass(table)==MCDScopedTableClass && table.delegate==self &&
         table.dataSource==self.source && self.mineRoot&&self.mineContainer&&last==self.mineContainer&&root==self.mineRoot&&
         MCDInside(table,root.viewIfLoaded)&&mcd_entry_context_allowed(tabs.viewControllers.count,tabs.selectedIndex);
+}
+- (BOOL)validForGeometryCallbacks:(UITableView *)table {
+    return !self.invalid&&[self validIdentity:table];
 }
 - (BOOL)validForCallbacks:(UITableView *)table {
     return UIApplication.sharedApplication.applicationState==UIApplicationStateActive && [self validForGeometryCallbacks:table]&&self.tabs.selectedIndex==self.tabs.viewControllers.count-1;
@@ -1206,6 +1215,7 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
 @end
 static MCDLab14MyDelegate *MCDMyDelegate;
 static BOOL MCDUpdatingHeights=NO;
+static NSUInteger MCDDirtyEvents=0,MCDDirtyPasses=0,MCDReloadEvents=0;
 #include "MCDMyCompact.inc"
 #include "MCDBadge.inc"
 #include "MCDMyPair.inc"
@@ -1241,7 +1251,17 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
     if(MCDMyDelegate&&[MCDMyDelegate validForCallbacks:table]&&expected&&
        [MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawMatches(cell,expected.unsignedIntegerValue)&&CGRectGetHeight(cell.bounds)<=2.0)
         targets[expected]=cell.contentView;
-    else if(CGRectGetHeight(cell.bounds)>2.0)MCDMyCards(w,cell,targets,ambiguous);
+    else if(CGRectGetHeight(cell.bounds)>2.0){
+        // A full-height native list row remains visible/clickable until
+        // the external revalidation can collapse it. Never create an
+        // invisible active row while the proxy's mapping is invalid.
+        NSUInteger kind=([MCDMyDelegate validIdentity:table]&&
+            MCDMyDelegate.tabs.selectedIndex==MCDMyDelegate.tabs.viewControllers.count-1)?
+            (MCDMyCouponShape(w,cell)?17:MCDMyListKind(w,cell)):NSNotFound;
+        if(kind!=NSNotFound){
+            if([MCDMyEnabled containsIndex:kind])MCDMarkEndpointDirty(MCDMyDelegate.mineRoot);
+        }else MCDMyCards(w,cell,targets,ambiguous);
+    }
     // Restore only records owned by this reused cell whose current
     // verified path/identity/setting has changed. No data-source query.
     for(UIView *v in MCDMyHidden.keyEnumerator.allObjects){
@@ -1261,8 +1281,13 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     if (!MCDMyEnabled.count || !MCDIsMine(top)) { MCDRestoreMy(); return; }
     NSMutableArray<UITableView *> *tables=[NSMutableArray array]; NSUInteger budget=3000;
     MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
-    if (!budget || tables.count!=1) { MCDRestoreMy(); return; }
+    if (!budget || tables.count!=1) {
+        if(!MCDMyDelegate||!MCDInside(MCDMyDelegate.table,top.viewIfLoaded)||
+           ![MCDMyDelegate validIdentity:MCDMyDelegate.table])MCDRestoreMy();
+        return;
+    }
     UITableView *table=tables[0];
+    if(!table.visibleCells.count&&MCDMyDelegate.table==table&&[MCDMyDelegate validIdentity:table])return;
     [UIView performWithoutAnimation:^{
         // Force only the currently visible layout before each bounded pass.
         // No offscreen data-source calls; never use cached paths as authority.
@@ -1556,13 +1581,20 @@ static void MCDRefreshRecovery(UIWindow *w,UIViewController *top,UIControl *mine
     MCDRecoveryButton.frame=CGRectMake(CGRectGetMaxX(safe)-106,bottom-46,96,44);
     [w bringSubviewToFront:MCDRecoveryButton];
 }
+// V26: only mark known endpoints whose native table/layout changed. Never
+// call a structural update from a UIKit callback. One coalesced pass before
+// the run loop sleeps, with the previous 350ms timer as recovery only.
+enum { MCDDirtyHome=1u,MCDDirtyMine=2u };
+static unsigned MCDDirtyMask=0;
+static BOOL MCDDirtyFlushing=NO;
+static CFRunLoopObserverRef MCDDirtyObserver;
 static __weak UITabBarController *MCDRetainedTabRoots;
 static __weak UIViewController *MCDRetainedHomeRoot,*MCDRetainedMineRoot,*MCDRetainedHomeContainer,*MCDRetainedMineContainer;
 static UIViewController *MCDFirstTabRoot(UIViewController *entry){
     return [entry isKindOfClass:UINavigationController.class]?((UINavigationController *)entry).viewControllers.firstObject:entry;
 }
 static void MCDClearRetainedRootEffects(void){
-    MCDRestoreHome();MCDRestoreMy();
+    MCDDirtyMask=0;MCDRestoreHome();MCDRestoreMy();
     MCDRetainedTabRoots=nil;MCDRetainedHomeRoot=nil;MCDRetainedMineRoot=nil;MCDRetainedHomeContainer=nil;MCDRetainedMineContainer=nil;
 }
 static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
@@ -1579,10 +1611,19 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
     }
     // If app recycles the actual resources elsewhere, undo only our own
     // changes immediately. Do not keep a stale target across another page.
-    if((MCDShortcutsContent&&!MCDInside(MCDShortcutsContent,home.viewIfLoaded))||
-       (MCDMarketingContent&&!MCDInside(MCDMarketingContent,home.viewIfLoaded))||
-       (MCDYellowContent&&!MCDInside(MCDYellowContent,home.viewIfLoaded)))MCDRestoreHome();
-    if(MCDMyDelegate && (MCDMyDelegate.invalid || !MCDMyDelegate.table ||
+    if(MCDShortcutsContent&&!MCDInside(MCDShortcutsContent,home.viewIfLoaded))MCDRestoreShortcuts();
+    if(MCDMarketingContent&&!MCDInside(MCDMarketingContent,home.viewIfLoaded)){
+        if(MCDMarketingApplied)MCDVisualRestore(MCDMarketingContent);
+        MCDMarketingApplied=NO;MCDMarketingCell=nil;MCDMarketingContent=nil;
+        MCDPartyCard=nil;MCDCorpCard=nil;MCDCardParent=nil;
+        // Yellow proof requires the adjacent original marketing cell.
+        if(MCDYellowApplied)MCDVisualRestore(MCDYellowContent);
+        MCDYellowApplied=NO;MCDYellowCell=nil;MCDYellowContent=nil;
+    }else if(MCDYellowContent&&!MCDInside(MCDYellowContent,home.viewIfLoaded)){
+        if(MCDYellowApplied)MCDVisualRestore(MCDYellowContent);
+        MCDYellowApplied=NO;MCDYellowCell=nil;MCDYellowContent=nil;
+    }
+    if(MCDMyDelegate && (!MCDMyDelegate.table ||
        MCDMyDelegate.table.delegate!=MCDMyDelegate || MCDMyDelegate.table.dataSource!=MCDMyDelegate.source ||
        !MCDInside(MCDMyDelegate.table,mine.viewIfLoaded)))MCDStopMyCollapse();
     for(UIView *v in MCDMyHidden.keyEnumerator.allObjects){
@@ -1600,6 +1641,81 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
 // forbids recursive layout and all table structural/height changes here.
 static BOOL MCDRootLayoutBusy=NO;
 static NSMutableSet<NSValue *> *MCDRootLayoutIMPs;
+static void MCDMarkEndpointDirty(UIViewController *root){
+    if(!NSThread.isMainThread||!root||MCDDirtyFlushing||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    unsigned bit=(root==MCDRetainedHomeRoot&&(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled))?MCDDirtyHome:
+       (root==MCDRetainedMineRoot&&MCDMyEnabled.count)?MCDDirtyMine:0;
+    if(bit){MCDDirtyMask|=bit;MCDDirtyEvents++;}
+}
+static void MCDMarkScopedDirty(UITableView *table,BOOL reload){
+    if(!NSThread.isMainThread||!table||MCDDirtyFlushing||MCDUpdatingHeights)return;
+    if(table==MCDHomeScopedTable&&MCDRetainedHomeRoot&&MCDInside(table,MCDRetainedHomeRoot.viewIfLoaded)){
+        // Inside layoutSubviews only read view visibility and ancestry;
+        // indexPathForCell and all mapping validation stay in the outer pass.
+        BOOL missing=(MCDShortcutsEnabled&&(!MCDShortcutsContent.hidden||!MCDInside(MCDShortcutsContent,table)))||
+           (MCDMarketingEnabled&&(!MCDMarketingContent.hidden||!MCDInside(MCDMarketingContent,table)))||
+           (MCDYellowEnabled&&(!MCDYellowContent.hidden||!MCDInside(MCDYellowContent,table)));
+        if(reload||missing||table.dataSource!=MCDHomeScopedSource||table.delegate!=MCDHomeScopedDelegate){
+            if(reload)MCDReloadEvents++;MCDMarkEndpointDirty(MCDRetainedHomeRoot);
+        }
+    }else if(table==MCDMyDelegate.table&&MCDMyDelegate.mineRoot==MCDRetainedMineRoot&&
+       MCDRetainedMineRoot&&MCDInside(table,MCDRetainedMineRoot.viewIfLoaded)){
+        if(reload||MCDMyDelegate.invalid||![MCDMyDelegate validIdentity:table]){
+            if(reload)MCDReloadEvents++;MCDMarkEndpointDirty(MCDRetainedMineRoot);
+        }
+    }
+}
+static void MCDFlushDirtyRoots(void){
+    if(!MCDDirtyMask||MCDDirtyFlushing||MCDRootLayoutBusy||MCDUpdatingHeights||
+       MCDArmed||MCDKeyboard||MCDMenuPending||MCDSettings.presentingViewController||
+       MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return;
+    UITabBarController *retained=MCDRetainedTabRoots;
+    if(!retained)return;
+    unsigned selected=mcd_dirty_endpoint(retained.viewControllers.count,retained.selectedIndex);
+    if(!(selected&MCDDirtyMask))return;
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    if(!w||!top||MCDBadgeInteractionActive(w)||MCDSafeEndpointRoot(w,top)!=retained)return;
+    unsigned bit=top==MCDRetainedHomeRoot?MCDDirtyHome:top==MCDRetainedMineRoot?MCDDirtyMine:0;
+    if(bit!=selected)return;
+    if(!bit||!(MCDDirtyMask&bit))return;
+    // Find the current real table, not the old detached proxy table. A
+    // same-table busy transition keeps its event until a subsequent natural
+    // run-loop turn. A definite replacement can safely release stale state.
+    if(bit==MCDDirtyMine&&MCDMyEnabled.count){
+        NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
+        MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
+        UITableView *old=MCDMyDelegate.table;
+        if(!budget||tables.count!=1){
+            if(old&&!MCDInside(old,top.viewIfLoaded)){
+                MCDDirtyFlushing=YES;@try{MCDStopMyCollapse();}@finally{MCDDirtyFlushing=NO;}
+            }
+            return;
+        }
+        UITableView *current=tables.firstObject;
+        if(old&&old!=current){
+            MCDDirtyFlushing=YES;@try{MCDStopMyCollapse();}@finally{MCDDirtyFlushing=NO;}
+        }
+        if(!MCDCanRelayout(current))return;
+    }
+    // Never loop recursively or dispatch a busy retry.
+    MCDDirtyMask&=~bit;MCDDirtyFlushing=YES;MCDDirtyPasses++;
+    @try{
+        if(bit==MCDDirtyHome){
+            if(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled){
+                MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDObserveKnownHomeTable(top);
+            }
+        }else if(bit==MCDDirtyMine&&MCDMyEnabled.count)MCDApplyMy(w,top);
+    }@finally{MCDDirtyFlushing=NO;}
+}
+static void MCDStartDirtyObserver(void){
+    if(MCDDirtyObserver)return;
+    MCDDirtyObserver=CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault,kCFRunLoopBeforeWaiting,true,0,
+        ^(__unused CFRunLoopObserverRef observer,__unused CFRunLoopActivity activity){MCDFlushDirtyRoots();});
+    if(MCDDirtyObserver)CFRunLoopAddObserver(CFRunLoopGetMain(),MCDDirtyObserver,kCFRunLoopCommonModes);
+}
 static void MCDPreDisplayRoot(UIViewController *root){
     if(!root||MCDArmed||MCDKeyboard||MCDUpdatingHeights||MCDMenuPending||
        MCDSettings.presentingViewController||MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
@@ -1643,7 +1759,7 @@ static void MCDObserveRootLayout(UIViewController *root){
             original(controller,sel);return;
         }
         MCDRootLayoutBusy=YES;
-        @try{original(controller,sel);MCDPreDisplayRoot(controller);}
+        @try{original(controller,sel);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);}
         @finally{MCDRootLayoutBusy=NO;}
     });
     if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(method)))method_setImplementation(method,hook);
@@ -1661,7 +1777,7 @@ static void MCDRefreshBinding(void) {
     if(MCDBadgeInteractionActive(w)&&(!top||(!MCDSensitiveController(top)&&MCDIsMine(top))))return;
     MCDStandaloneFlushPending(w,top);
     if(!MCDStandaloneEnabled)MCDRestoreStandalone();
-    if(top)MCDBadgeHarvest(w,top);
+    if(top){MCDBadgeHarvest(w,top);MCDBadgeNetContinue();}
     if(top && MCDIsMine(top))
         for(UITableView *pending in MCDPendingHeightTables.allObjects)if(MCDInside(pending,top.viewIfLoaded))MCDFlushHeightRestore(pending);
     if(!top&&!MCDArmed&&!MCDKeyboard&&w&&!UIAccessibilityIsVoiceOverRunning()&&!UIAccessibilityIsSwitchControlRunning()){MCDRemoveRecovery();return;}
@@ -1716,7 +1832,7 @@ static void MCDRefreshBinding(void) {
             // Never restore the other, verified offscreen root just because
             // the person taps a neighboring endpoint. On actual root change
             // or suspect identity, original behavior restores it.
-            if(top==MCDRetainedHomeRoot){MCDApplyHome(w,top);MCDApplyShortcuts(w,top);}
+            if(top==MCDRetainedHomeRoot){MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDObserveKnownHomeTable(top);}
             else if(top==MCDRetainedMineRoot)MCDApplyMy(w,top);
         }
         MCDApplySkin(w,top);
@@ -1743,7 +1859,7 @@ static void MCDRefreshBinding(void) {
     MCDRefreshRecovery(w,top,mine);
 }
 static void MCDStartBinding(void) {
-    MCDLoadPreferences();
+    MCDLoadPreferences();MCDStartDirtyObserver();
     if (!MCDBindingTimer) {
         MCDBindingTimer=[NSTimer timerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshBinding(); }];
         [[NSRunLoop mainRunLoop] addTimer:MCDBindingTimer forMode:NSRunLoopCommonModes];
@@ -1758,8 +1874,10 @@ __attribute__((constructor)) static void MCDStart(void) {
         if (![bundle isEqualToString:@MCD_TARGET_BUNDLE_ID] || ![version isEqualToString:@MCD_TARGET_VERSION] ||
             ![build isEqualToString:@MCD_TARGET_BUILD]) return;
         id adPrefs=[NSUserDefaults.standardUserDefaults objectForKey:MCDPreferenceKey];
-        MCDAdLoad([adPrefs isKindOfClass:NSDictionary.class]?adPrefs:@{});
-        MCDAdInstall();
+        NSDictionary *prefs=[adPrefs isKindOfClass:NSDictionary.class]?adPrefs:@{};
+        MCDAdLoad(prefs);
+        id my=prefs[@"my"];BOOL badge=[my isKindOfClass:NSArray.class]&&[my containsObject:@1]&&[my containsObject:@2]&&![my containsObject:@0]&&MCDPreferenceFlag(prefs,@"badgeShowcase");
+        MCDBadgeNetSetEnabled(badge);MCDAdInstall();
         dispatch_async(dispatch_get_main_queue(), ^{
             NSFileManager *fm=NSFileManager.defaultManager;
             for (NSString *name in [fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil]) {
@@ -1773,7 +1891,7 @@ __attribute__((constructor)) static void MCDStart(void) {
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ if(MCDSkinCapturePending)MCDSkinCaptureReady=YES; MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
+                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); MCDDirtyMask=0; [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
                     if(MCDMyDelegate.table){if(!MCDPendingHeightTables)MCDPendingHeightTables=[NSHashTable weakObjectsHashTable];[MCDPendingHeightTables addObject:MCDMyDelegate.table];}
                     MCDDetachMine(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue

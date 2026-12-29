@@ -8,6 +8,11 @@ static __weak UIScrollView *MCDBadgeScroll;
 static __weak UIView *MCDBadgeAnchor;
 static NSArray<NSDictionary *> *MCDBadgeDisplayed;
 static NSString *MCDBadgeFinding=@"等待 App 原生徽章数据";
+static NSArray<NSDictionary *> *MCDBadgeNetCatalog;
+static NSMutableDictionary<NSString *,NSDictionary *> *MCDBadgeNetDetails;
+static NSUInteger MCDBadgeNetExpected=0;
+static void MCDBadgeNetContinue(void);
+static void MCDBadgeNetCancel(void);
 static NSURL *MCDBadgeCacheURL(void) {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     return [base URLByAppendingPathComponent:@"MCDUILab-earned-badges-v1.plist"];
@@ -20,7 +25,8 @@ static NSString *MCDBadgeSafeName(id value) {
 static void MCDBadgeUpdateStatus(void) {
     NSUInteger named=0;
     for(NSDictionary *entry in MCDBadgeCache)if([entry[@"name"] length])named++;
-    MCDBadgeFinding=[NSString stringWithFormat:@"本机缓存 %lu 枚，已采集名称 %lu 枚",(unsigned long)MCDBadgeCache.count,(unsigned long)named];
+    MCDBadgeFinding=MCDBadgeNetCatalog?[NSString stringWithFormat:@"原生接口已确认 %lu 枚，图标本机缓存 %lu 枚",(unsigned long)MCDBadgeNetExpected,(unsigned long)MCDBadgeCache.count]:
+        [NSString stringWithFormat:@"本机缓存 %lu 枚，已采集名称 %lu 枚",(unsigned long)MCDBadgeCache.count,(unsigned long)named];
 }
 static void MCDLoadBadgeCache(void) {
     if(MCDBadgeCache)return;
@@ -35,7 +41,11 @@ static void MCDLoadBadgeCache(void) {
         if(![png isKindOfClass:NSData.class]||!png.length||png.length>180000||![UIImage imageWithData:png])continue;
         NSString *name=[x isKindOfClass:NSDictionary.class]?MCDBadgeSafeName(x[@"name"]):@"";
         NSString *date=[x isKindOfClass:NSDictionary.class]?MCDBadgeSafeName(x[@"date"]):@"";
-        [MCDBadgeCache addObject:@{@"png":png,@"name":name,@"date":date}];
+        NSMutableDictionary *entry=[@{@"png":png,@"name":name,@"date":date} mutableCopy];
+        if([x isKindOfClass:NSDictionary.class]&&MCDBadgeNetValidMaterial(x[@"material"])&&MCDBadgeNetIconURL(x[@"icon"])){
+            entry[@"material"]=x[@"material"];entry[@"icon"]=x[@"icon"];
+        }
+        [MCDBadgeCache addObject:entry];
     }
     MCDBadgeUpdateStatus();
 }
@@ -325,6 +335,26 @@ static BOOL MCDBadgeStoreEntry(NSDictionary *entry,BOOL stableUpdate){
     if(!entry)return NO;MCDLoadBadgeCache();
     NSString *name=entry[@"name"],*date=entry[@"date"];NSData *thumb=entry[@"png"];
     if(!name.length||!date.length||!thumb.length)return NO;
+    if(MCDBadgeNetCatalog){
+        NSDictionary *confirmed=nil;
+        for(NSDictionary *item in MCDBadgeNetCatalog)if([item[@"name"] isEqual:name]){if(confirmed)return NO;confirmed=item;}
+        if(!confirmed)return NO;
+        NSString *material=confirmed[@"material"];
+        for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
+            NSDictionary *old=MCDBadgeCache[i];
+            if([old[@"material"] isEqual:material]){
+                if([old[@"date"] isEqual:date])return NO;
+                NSMutableDictionary *updated=[old mutableCopy];updated[@"date"]=date;MCDBadgeCache[i]=updated;return YES;
+            }
+        }
+        // A real stable native card can also supply the exact confirmed
+        // library item before its independent anonymous image load finishes.
+        if(MCDBadgeCache.count<MCDBadgeLimit){
+            [MCDBadgeCache addObject:@{@"name":name,@"date":date,@"png":thumb,@"material":material,@"icon":confirmed[@"icon"]}];
+            return YES;
+        }
+        return NO;
+    }
     NSUInteger match=NSNotFound;
     for(NSUInteger i=0;i<MCDBadgeCache.count;i++){
         NSDictionary *old=MCDBadgeCache[i];
@@ -432,6 +462,7 @@ static void MCDBadgeInstallAutoHarvest(void){
     MCDBadgeInfoSetterOriginal=method_getImplementation(own);
     if(MCDBadgeInfoSetterOriginal)method_setImplementation(own,(IMP)MCDBadgeInfoSetter);
 }
+#include "MCDBadgeCacheAPI.inc"
 static void MCDRestoreBadgePreview(void) {
     [MCDBadgePreview removeFromSuperview];MCDBadgePreview=nil;MCDBadgeAnchor=nil;MCDBadgeDisplayed=nil;MCDBadgeScroll=nil;
 }

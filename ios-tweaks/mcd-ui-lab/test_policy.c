@@ -188,5 +188,7 @@ int main(void) {
       assert(mcd_compact_progress(a,b,k)==(k<13&&b>a&&b<=13));
     for(unsigned flags=0;flags<128;flags++)
         assert(mcd_bar_lock_eligible(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64)==(flags==127));
-    puts("V25 independent vector artwork + independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    for(size_t n=0;n<=7;n++)for(size_t i=0;i<=7;i++)
+        assert(mcd_dirty_endpoint(n,i)==((n==4||n==5)?i==0?1u:i==n-1?2u:0u:0u));
+    puts("V26 coalesced refresh + independent vector artwork + independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }
