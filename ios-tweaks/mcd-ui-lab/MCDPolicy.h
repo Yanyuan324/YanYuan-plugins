@@ -151,9 +151,6 @@ static inline bool mcd_reference_rect(double baseWidth,double dx,double dy,doubl
     return isfinite(k) && k>=0.85 && k<=1.15 &&
         fabs(dx-x*k)<=5 && fabs(dy-y*k)<=5 && fabs(actualW-expectedW*k)<=5 && fabs(actualH-expectedH*k)<=5;
 }
-static inline double mcd_preview_center(double width, bool mine) {
-    return width*(mine ? 0.75 : 0.25);
-}
 // Independent settings entry: primary tab root only, no middle-slot check.
 static inline bool mcd_entry_context_allowed(size_t count,size_t selected) {
     return (count==4||count==5)&&(selected==0||selected==count-1);
@@ -164,12 +161,6 @@ static inline bool mcd_mine_position(double home,double mine,double width) {
 }
 static inline bool mcd_recovery_needed(bool bound,bool onMine,bool tabExperiment) {
     return !bound||(onMine&&tabExperiment);
-}
-// A failed full-width attempt may retain original native button dimensions;
-// a failed compact attempt must return to original edge positions.
-typedef enum { MCD_BALANCE_EDGE, MCD_BALANCE_FULL, MCD_BALANCE_COMPACT } MCDBalanceMode;
-static inline MCDBalanceMode mcd_balance_fallback(MCDBalanceMode mode) {
-    return mode==MCD_BALANCE_FULL?MCD_BALANCE_COMPACT:MCD_BALANCE_EDGE;
 }
 // Independent surface may select only the already verified endpoints.
 static inline size_t mcd_standalone_target(size_t count,bool mine){

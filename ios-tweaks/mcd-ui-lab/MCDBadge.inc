@@ -95,6 +95,79 @@ static NSDictionary *MCDBadgeProbeClass(Class cls) {
     free(props);
     return @{@"class":NSStringFromClass(cls)?:@"",@"methods":methods,@"propertyNames":properties};
 }
+// V23 routing evidence: actual DetailModel class was observed in the
+// native bindModel:/setData: sequence. Record declarations and anonymous
+// identity correlations only, never raw fields, IDs, URLs or credentials.
+static NSNumber *MCDBadgeObjectIdentity(id object);
+static BOOL MCDBadgeModelPropertyName(NSString *name){
+    if(!name.length||name.length>120)return NO;
+    NSString *lower=name.lowercaseString;
+    for(NSString *term in @[@"badge",@"model",@"data",@"image",@"icon",@"name",@"title",@"date",@"time",@"status",@"light",@"material",@"code",@"list",@"earned"])
+        if([lower containsString:term])return YES;
+    return NO;
+}
+static NSString *MCDBadgePropertyClass(objc_property_t prop){
+    const char *attrs=prop?property_getAttributes(prop):NULL;
+    if(!attrs)return @"";
+    NSString *type=[[NSString stringWithUTF8String:attrs] componentsSeparatedByString:@","].firstObject;
+    if([type hasPrefix:@"T@\""]&&[type hasSuffix:@"\""]&&type.length>4)
+        return [type substringWithRange:NSMakeRange(3,type.length-4)];
+    return type.length<80?type:@"";
+}
+static NSDictionary *MCDBadgeTypedSchema(Class cls){
+    if(!cls)return @{};
+    NSMutableArray *props=[NSMutableArray array];
+    unsigned n=0;objc_property_t *list=class_copyPropertyList(cls,&n);
+    for(unsigned i=0;i<n&&props.count<45;i++){
+        const char *raw=property_getName(list[i]);NSString *name=raw?[NSString stringWithUTF8String:raw]:@"";
+        if(!MCDBadgeModelPropertyName(name))continue;
+        [props addObject:@{@"name":name,@"declaredType":MCDBadgePropertyClass(list[i])?:@""}];
+    }
+    free(list);
+    return @{@"class":NSStringFromClass(cls)?:@"",@"declaredProperties":props};
+}
+static id MCDBadgeReadVerifiedGetter(id object,NSString *name,NSString *requiredType){
+    // Explicitly user-armed diagnostics only. Require an actual property
+    // declaration with an exact object type and a no-argument object getter.
+    if(!MCDBadgeRouteProbeEnabled||!MCDArmed||MCDFinished||!object)return nil;
+    objc_property_t prop=class_getProperty(object_getClass(object),name.UTF8String);
+    if(!prop||![MCDBadgePropertyClass(prop) isEqualToString:requiredType])return nil;
+    SEL getter=NSSelectorFromString(name);
+    Method method=class_getInstanceMethod(object_getClass(object),getter);
+    if(!method||method_getNumberOfArguments(method)!=2)return nil;
+    char ret[16]={0};method_getReturnType(method,ret,sizeof(ret));if(ret[0]!='@')return nil;
+    IMP imp=method_getImplementation(method);
+    @try {return imp?((id(*)(id,SEL))imp)(object,getter):nil;} @catch(__unused NSException *e){return nil;}
+}
+static NSArray *MCDBadgeDeclaredDetailRefs(id card){
+    if(object_getClass(card)!=NSClassFromString(@"MCDBadgeLibraryInfoView"))return @[];
+    NSMutableArray *refs=[NSMutableArray array];unsigned n=0;objc_property_t *list=class_copyPropertyList(object_getClass(card),&n);
+    for(unsigned i=0;i<n&&refs.count<6;i++){
+        NSString *declared=MCDBadgePropertyClass(list[i]);
+        if(![declared hasPrefix:@"MCDBadge"]||![declared hasSuffix:@"Model"])continue;
+        NSString *name=[NSString stringWithUTF8String:property_getName(list[i])];
+        if(![@[@"model",@"badgeModel",@"detailModel",@"badgeDetailModel",@"data",@"badgeData",@"infoModel",@"badgeInfoModel"] containsObject:name])continue;
+        id model=MCDBadgeReadVerifiedGetter(card,name,declared);
+        if(model&&object_getClass(model)==NSClassFromString(declared))
+            [refs addObject:@{@"property":name,@"class":declared,@"anonymousModelId":MCDBadgeObjectIdentity(model),@"schema":MCDBadgeTypedSchema(object_getClass(model))}];
+    }
+    free(list);return refs;
+}
+static NSDictionary *MCDBadgeListModelSchema(UIViewController *top){
+    if(object_getClass(top)!=NSClassFromString(@"MCDBadgeViewController"))return @{};
+    id models=MCDBadgeReadVerifiedGetter(top,@"badges",@"NSArray");
+    if(![models isKindOfClass:NSArray.class])return @{@"status":@"typed_array_not_observed"};
+    NSMutableArray *schemas=[NSMutableArray array];NSMutableSet *seen=[NSMutableSet set];
+    NSUInteger checked=0;
+    for(id model in models){
+        if(++checked>40)break;
+        NSString *name=NSStringFromClass(object_getClass(model));
+        if(![name hasPrefix:@"MCDBadge"]||[seen containsObject:name])continue;
+        [seen addObject:name];[schemas addObject:MCDBadgeTypedSchema(object_getClass(model))];
+        if(schemas.count>=4)break;
+    }
+    return @{@"count":@([models count]),@"elementSchemas":schemas};
+}
 static void MCDBadgeProbeButtons(UIView *v,UIWindow *w,NSMutableArray *out,NSUInteger *budget,NSUInteger depth){
     if(!v||!*budget||depth>24||out.count>=6||!MCDLive(v,w))return;--*budget;
     if([v isKindOfClass:UITableViewCell.class]){
@@ -118,6 +191,7 @@ static void MCDBadgeProbeButtons(UIView *v,UIWindow *w,NSMutableArray *out,NSUIn
                     [actions addObject:@{@"targetClass":NSStringFromClass([target class])?:@"",@"selectors":names}];
                 }
                 [out addObject:@{@"cardClass":NSStringFromClass(card.class),@"buttonClass":NSStringFromClass(button.class),
+                    @"cardId":MCDBadgeObjectIdentity(card),@"detailModelRefs":MCDBadgeDeclaredDetailRefs(card),
                     @"controlEvents":@((NSUInteger)button.allControlEvents),@"targets":actions,@"gestureCount":@(button.gestureRecognizers.count)}];
             }
         }
@@ -137,6 +211,11 @@ static NSDictionary *MCDBadgeRouteProbe(UIWindow *w,UIViewController *top) {
     if(list){budget=4000;MCDBadgeProbeButtons(top.viewIfLoaded,w,buttons,&budget,0);}
     NSMutableDictionary *data=[@{@"page":list?@"badgeList":@"nextUserCapturedDetailCandidate",
         @"controller":MCDBadgeProbeClass(top.class),@"cardButtonActions":buttons} mutableCopy];
+    data[@"detailModelSchema"]=MCDBadgeTypedSchema(NSClassFromString(@"MCDBadgeDetailModel"));
+    if(list){
+        data[@"cardSchema"]=MCDBadgeTypedSchema(NSClassFromString(@"MCDBadgeLibraryInfoView"));
+        data[@"listModelSchema"]=MCDBadgeListModelSchema(top);
+    }
     if(top.navigationController)data[@"navigationClass"]=NSStringFromClass(top.navigationController.class);
     if(top.presentingViewController)data[@"presenterClass"]=NSStringFromClass(top.presentingViewController.class);
     MCDBadgeProbeSawList=list;
@@ -165,6 +244,7 @@ static void MCDBadgeRouteRecord(NSUInteger slot,id receiver,id argument){
     NSMutableDictionary *event=[@{@"selector":NSStringFromSelector(hook.sel)?:@"",
         @"receiverClass":NSStringFromClass(hook.cls)?:@"",@"receiverId":MCDBadgeObjectIdentity(receiver),
         @"argumentClass":argument?NSStringFromClass([argument class]):@"nil",@"argumentId":MCDBadgeObjectIdentity(argument)} mutableCopy];
+    if(slot==0)event[@"detailModelRefs"]=MCDBadgeDeclaredDetailRefs(receiver);
     [MCDBadgeEvents addObject:event];
 }
 static void MCDBadgeRouteForward(NSUInteger slot,id receiver,SEL cmd,id argument){

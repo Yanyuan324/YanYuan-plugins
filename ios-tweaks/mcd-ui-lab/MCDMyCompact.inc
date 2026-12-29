@@ -206,7 +206,7 @@ static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *t
             MCDMyLayoutFinding=@"等待识别所选列表行或校验已保存位置";return;
         }
         MCDLab14MyDelegate *proxy=[MCDLab14MyDelegate new];
-        proxy.original=original;proxy.source=table.dataSource;proxy.table=table;proxy.tabs=MCDTabs(top);
+        proxy.original=original;proxy.source=table.dataSource;proxy.table=table;proxy.tabs=MCDTabs(top);proxy.mineRoot=top;proxy.mineContainer=proxy.tabs.viewControllers.lastObject;
         proxy.mapping=mapping;proxy.signature=MCDTableSignature(table);proxy.hiddenPaths=[NSSet set];
         if(!proxy.signature)return;
         proxy.originalTableClass=object_getClass(table);

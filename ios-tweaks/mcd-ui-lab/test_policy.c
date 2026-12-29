@@ -66,7 +66,6 @@ int main(void) {
         }
     }
     assert(valid==2 && ordered==53136);
-    assert(mcd_preview_center(440,false)==110 && mcd_preview_center(440,true)==330);
     assert(mcd_settings_label("语言")==1 && mcd_settings_label("缓存")==2);
     assert(mcd_settings_label("隐私")==4 && mcd_settings_label("隐私政策摘要")==8);
     assert(mcd_settings_label("个人信息共享清单")==16 && mcd_settings_label("联系客服")==32);
@@ -169,9 +168,6 @@ int main(void) {
     assert(!mcd_mine_position(44,220,440)); assert(!mcd_mine_position(44,440,440));
     for(unsigned flags=0;flags<8;flags++)
         assert(mcd_recovery_needed(flags&1,flags&2,flags&4)==(!(flags&1)||((flags&2)&&(flags&4))));
-    assert(mcd_balance_fallback(MCD_BALANCE_FULL)==MCD_BALANCE_COMPACT);
-    assert(mcd_balance_fallback(MCD_BALANCE_COMPACT)==MCD_BALANCE_EDGE);
-    assert(mcd_balance_fallback(MCD_BALANCE_EDGE)==MCD_BALANCE_EDGE);
     for(size_t n=0;n<=7;n++){
         assert(mcd_standalone_target(n,false)==((n==4||n==5)?0:n));
         assert(mcd_standalone_target(n,true)==((n==4||n==5)?n-1:n));
@@ -192,5 +188,5 @@ int main(void) {
       assert(mcd_compact_progress(a,b,k)==(k<13&&b>a&&b<=13));
     for(unsigned flags=0;flags<128;flags++)
         assert(mcd_bar_lock_eligible(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64)==(flags==127));
-    puts("V22 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    puts("V23 independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

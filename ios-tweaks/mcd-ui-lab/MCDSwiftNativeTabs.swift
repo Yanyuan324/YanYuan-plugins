@@ -17,6 +17,8 @@ private final class MCDNativeTabState: ObservableObject {
     @Published private(set) var glassFallback = false
     var glassFrames: [Int: CGRect] = [:]
     private let selectAction: (Int) -> Void
+    var settingsAction: (() -> Void)?
+    private var suppressMineTapUntil = Date.distantPast
     init(items: [Item], selected: Int, selectAction: @escaping (Int) -> Void) {
         self.items = items
         self.selection = selected
@@ -29,7 +31,13 @@ private final class MCDNativeTabState: ObservableObject {
     }
     func request(_ index: Int) {
         guard items.contains(where: { $0.id == index }) else { return }
+        if index == items.last?.id && Date() < suppressMineTapUntil { return }
         selectAction(index)
+    }
+    func requestSettings(_ index: Int) {
+        guard index == items.last?.id, let settingsAction else { return }
+        suppressMineTapUntil = Date().addingTimeInterval(1.0)
+        settingsAction()
     }
     func update(_ index: Int) {
         guard items.contains(where: { $0.id == index }), selection != index else { return }
@@ -48,30 +56,34 @@ private struct MCDGlassFramesKey: PreferenceKey {
 @available(iOS 26.0, *)
 private struct MCDGlassTabsView: View {
     @ObservedObject var model: MCDNativeTabState
+    private func label(_ item: MCDNativeTabState.Item) -> some View {
+        VStack(spacing: 2) {
+            Image(systemName: item.symbol).font(.system(size: 21, weight: .semibold))
+            Text(item.title).font(.system(size: 10, weight: .medium))
+                .lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .foregroundStyle(model.selection == item.id ? Color(red: 0.65, green: 0.39, blue: 0.02) : Color.primary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .background(model.selection == item.id ? Color.primary.opacity(0.075) : Color.clear, in: Capsule())
+    }
+    @ViewBuilder private func glassButton(_ item: MCDNativeTabState.Item) -> some View {
+        let button = Button { model.request(item.id) } label: { label(item) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.title)
+            .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
+        if item.id == model.items.last?.id {
+            button.simultaneousGesture(LongPressGesture(minimumDuration: 0.8, maximumDistance: 12)
+                .onEnded { _ in model.requestSettings(item.id) })
+        } else { button }
+    }
     var body: some View {
         GeometryReader { proxy in
             let width = max(0, proxy.size.width - 24)
             let height: CGFloat = 58
             HStack(spacing: 0) {
                 ForEach(model.items) { item in
-                    Button {
-                        model.request(item.id)
-                    } label: {
-                        VStack(spacing: 2) {
-                            Image(systemName: item.symbol)
-                                .font(.system(size: 21, weight: .semibold))
-                            Text(item.title)
-                                .font(.system(size: 10, weight: .medium))
-                                .lineLimit(1).minimumScaleFactor(0.6)
-                        }
-                        .foregroundStyle(model.selection == item.id ? Color(red: 0.65, green: 0.39, blue: 0.02) : Color.primary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .background(model.selection == item.id ? Color.primary.opacity(0.075) : Color.clear, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.title)
-                    .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
+                    glassButton(item)
                     .frame(width: max(0, (width - 8) / CGFloat(model.items.count)), height: height - 8)
                     .background {
                         GeometryReader { child in
@@ -179,6 +191,9 @@ final class MCDSwiftNativeTabsHost: UIViewController {
     }
     @objc(setSelectedIndex:)
     func setSelectedIndex(_ index: Int) { model.update(index) }
+
+    @objc(setSettingsAction:)
+    func setSettingsAction(_ action: @escaping () -> Void) { model.settingsAction = action }
 
     @objc(activateGlassFallback)
     func activateGlassFallback() { model.activateGlassFallback() }

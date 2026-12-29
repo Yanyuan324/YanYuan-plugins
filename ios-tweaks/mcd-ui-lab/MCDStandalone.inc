@@ -51,6 +51,7 @@ static BOOL MCDStandaloneNativeGone(UITabBarController *tabs, UIWindow *w) {
 @protocol MCDSwiftNativeTabsBridge <NSObject>
 + (UIViewController *)createWithTitles:(NSArray<NSString *> *)titles symbols:(NSArray<NSString *> *)symbols indexes:(NSArray<NSNumber *> *)indexes selected:(NSInteger)selected onSelect:(void (^)(NSInteger))onSelect;
 - (void)setSelectedIndex:(NSInteger)index;
+- (void)setSettingsAction:(void (^)(void))action;
 - (UITabBar *)nativeTabBarView;
 - (void)activateGlassFallback;
 - (BOOL)isGlassFallback;
@@ -147,22 +148,6 @@ static BOOL MCDStandaloneContext(UIWindow *w, UIViewController *top) {
 }
 static UIControl *MCDStandaloneMineControl(UIWindow *w,UIViewController *top) {
     return MCDStandaloneContext(w,top)?MCDStandalonePanel:nil;
-}
-static BOOL MCDStandaloneMineGesture(UIGestureRecognizer *gesture,UIWindow *w,UIViewController *top){
-    if(gesture.view!=MCDStandalonePanel)return YES;
-    if(!MCDStandaloneContext(w,top))return NO;
-    if([MCDStandaloneHost isGlassFallback]){
-        NSArray<NSValue *> *frames=MCDStandaloneGlassHitFrames(w);
-        if(frames.count!=MCDStandaloneIndexes.count||MCDKind(MCDStandaloneTitles.lastObject)!=MCD_MINE)return NO;
-        CGPoint p=[gesture locationInView:w];
-        UIView *hit=[w hitTest:p withEvent:nil];
-        return CGRectContainsPoint(frames.lastObject.CGRectValue,p)&&hit!=MCDStandalonePanel&&MCDInside(hit,MCDStandalonePanel);
-    }
-    NSArray<UIControl *> *controls=MCDStandaloneNativeControls(w,MCDStandaloneSwiftBar());
-    UIControl *mine=controls.lastObject;
-    if(!mine||MCDKind(MCDStandaloneTitles.lastObject)!=MCD_MINE)return NO;
-    CGPoint point=[gesture locationInView:w];
-    return CGRectContainsPoint(MCDRect(mine,w),point)&&MCDInside([w hitTest:point withEvent:nil],mine);
 }
 static BOOL MCDStandaloneSelectedIsRoot(UITabBarController *tabs) {
     UIViewController *selected=tabs.selectedViewController;
@@ -382,6 +367,13 @@ static void MCDStandaloneHandleSelection(NSInteger index){
     MCDStandaloneSelection(tabs);
     if(!MCDStandaloneNativeGone(tabs,w))MCDStandalonePanel.hidden=YES;
     NSUInteger g=++MCDStandaloneGeneration;
+    // If the new root has already finished its transition, apply its UI
+    // before the current event returns. The normal pass rejects an unstable
+    // presenter; a main-queue pass handles a root that attaches slightly later.
+    if(MCDDiagnosticPresenter(w)&&g==MCDStandaloneGeneration)MCDRefreshBinding();
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(g==MCDStandaloneGeneration&&MCDStandalonePanel)MCDRefreshBinding();
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{MCDStandaloneAfterSelection(g,8);});
 }
 static NSString *MCDStandaloneOriginalTitle(UIView *item,UIWindow *w){
@@ -522,7 +514,7 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
         MCDStandaloneFail([MCDStandaloneHost glassButtonFrames].count==MCDStandaloneIndexes.count?@"试装玻璃组件本地按钮命中失败，保留原栏":@"SwiftUI 玻璃布局未就绪，原底栏保持可用");return;
     }
     if(@available(iOS 26.0,*)){
-        MCDRestoreTabs();MCDRestoreGlass();
+        MCDRestoreTabs();
         MCDStandaloneBarWasHidden=tabs.tabBar.hidden;
         if(object_getClass(tabs.tabBar)!=UITabBar.class){MCDStandaloneFail(@"原底栏类型发生变化，保留原栏");return;}
         MCDStandaloneOwnsHidden=YES;[tabs setTabBarHidden:YES animated:NO];[tabs.view layoutIfNeeded];
@@ -584,10 +576,11 @@ static BOOL MCDApplyStandalone(UIWindow *w,UIViewController *top) {
         }
         UIViewController *host=[factory createWithTitles:titles symbols:symbols indexes:indexes selected:tabs.selectedIndex onSelect:^(NSInteger index){MCDStandaloneHandleSelection(index);}];
         if(!host||![host respondsToSelector:@selector(setSelectedIndex:)]||
-           ![host respondsToSelector:@selector(glassButtonFrames)]||![host respondsToSelector:@selector(isGlassFallback)]||![host respondsToSelector:@selector(activateGlassFallback)]){
+           ![host respondsToSelector:@selector(glassButtonFrames)]||![host respondsToSelector:@selector(isGlassFallback)]||![host respondsToSelector:@selector(activateGlassFallback)]||![host respondsToSelector:@selector(setSettingsAction:)]){
             MCDStandaloneFail(@"SwiftUI 承载控制器验证失败");return NO;
         }
         MCDStandaloneHost=(UIViewController<MCDSwiftNativeTabsBridge> *)host;
+        [MCDStandaloneHost setSettingsAction:^{MCDRequestStandaloneSettings();}];
         [MCDStandaloneHost activateGlassFallback];
         if(![host.view isKindOfClass:UIControl.class]){MCDStandaloneFail(@"SwiftUI 玻璃宿主视图不符");return NO;}
         MCDStandalonePanel=(UIControl *)host.view;MCDStandalonePanel.frame=f;
