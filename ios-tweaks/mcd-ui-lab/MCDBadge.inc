@@ -340,8 +340,35 @@ static BOOL MCDBadgeStoreEntry(NSDictionary *entry,BOOL stableUpdate){
     }else if(MCDBadgeCache.count<MCDBadgeLimit){[MCDBadgeCache addObject:entry];return YES;}
     return NO;
 }
+static char MCDBadgeInfoAssignmentKey;
+@interface MCDLab25BadgeSample : NSObject
+@property(nonatomic,strong) NSDictionary *previous;
+@property(nonatomic) CFAbsoluteTime previousTime;
+@end
+@implementation MCDLab25BadgeSample
+@end
+// Both the existing foreground list pass and native model-assignment
+// sampling share the same stability gate. Two samples must be separated
+// in time; a single intermediate/reused frame can never enter the cache.
+static BOOL MCDBadgeSampleCard(UIView *card,MCDLab25BadgeSample *sample){
+    if(!card||!sample)return NO;
+    NSDictionary *entry=MCDBadgeCardEntry(card);
+    CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
+    if(!entry){sample.previous=nil;sample.previousTime=now;return NO;}
+    if(![sample.previous isEqualToDictionary:entry]){
+        sample.previous=entry;sample.previousTime=now;return NO;
+    }
+    if(now-sample.previousTime<0.12)return NO;
+    return MCDBadgeStoreEntry(entry,YES);
+}
 static BOOL MCDBadgeCacheCard(UIView *card){
-    return MCDBadgeStoreEntry(MCDBadgeCardEntry(card),NO);
+    if(object_getClass(card)!=NSClassFromString(@"MCDBadgeLibraryInfoView"))return NO;
+    MCDLab25BadgeSample *sample=objc_getAssociatedObject(card,&MCDBadgeInfoAssignmentKey);
+    if(!sample){
+        sample=[MCDLab25BadgeSample new];
+        objc_setAssociatedObject(card,&MCDBadgeInfoAssignmentKey,sample,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return MCDBadgeSampleCard(card,sample);
 }
 static void MCDBadgeHarvestRows(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *budget,BOOL *changed){
     if(!v||depth>28||!*budget||!MCDLive(v,w)||MCDSkipText(v)||MCDBadgeCache.count>=MCDBadgeLimit)return;--*budget;
@@ -367,12 +394,7 @@ static void MCDBadgeHarvest(UIWindow *w,UIViewController *top){
     if(changed)MCDBadgeSaveCache();else MCDBadgeUpdateStatus();
 }
 static IMP MCDBadgeInfoSetterOriginal;
-static char MCDBadgeInfoAssignmentKey;
-@interface MCDLab25BadgeSample : NSObject
-@property(nonatomic,strong) NSDictionary *previous;
-@end
-@implementation MCDLab25BadgeSample
-@end
+
 static void MCDBadgeInfoSetter(id receiver,SEL cmd,id model){
     IMP original=MCDBadgeInfoSetterOriginal;
     if(original)((void(*)(id,SEL,id))original)(receiver,cmd,model);
@@ -391,11 +413,7 @@ static void MCDBadgeInfoSetter(id receiver,SEL cmd,id model){
             if(!card||!MCDBadgeShowcaseEnabled||MCDArmed||
                UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
                objc_getAssociatedObject(card,&MCDBadgeInfoAssignmentKey)!=generation)return;
-            NSDictionary *entry=MCDBadgeCardEntry(card);
-            if(!entry){generation.previous=nil;return;}
-            BOOL stable=[generation.previous isEqualToDictionary:entry];
-            generation.previous=entry;
-            if(stable&&MCDBadgeStoreEntry(entry,YES))MCDBadgeSaveCache();
+            if(MCDBadgeSampleCard(card,generation))MCDBadgeSaveCache();
         });
     }
 }
