@@ -32,5 +32,32 @@ int main(void) {
     assert(!mcd_can_filter(four,4,0));
     MCDTabKind swapped[]={MCD_HOME,MCD_MALL,MCD_GOLD,MCD_DRAW,MCD_MINE};
     assert(!mcd_can_filter(swapped,5,0));
-    puts("23 conservative policy assertions passed");
+    MCDPromptState p={0};
+    assert(mcd_queue_prompt(&p));
+    assert(!mcd_queue_prompt(&p)); // duplicate activation
+    assert(mcd_begin_prompt(&p));
+    assert(!mcd_begin_prompt(&p)); // no outstanding timer
+    mcd_prompt_visible(&p,false);
+    assert(!p.shown && mcd_queue_prompt(&p)); // no completion or no visible window
+    mcd_prompt_visible(&p,true); // success while the retry is pending
+    mcd_prompt_visible(&p,false);
+    assert(p.shown && !mcd_begin_prompt(&p) && !mcd_queue_prompt(&p));
+    assert(p.attempts==1);
+    MCDPromptState blocked={0};
+    for (unsigned i=0;i<MCD_PROMPT_LIMIT;i++) {
+        assert(mcd_queue_prompt(&blocked) && !mcd_queue_prompt(&blocked));
+        assert(mcd_begin_prompt(&blocked));
+        mcd_prompt_visible(&blocked,false);
+    }
+    assert(blocked.attempts==31 && !mcd_queue_prompt(&blocked));
+    assert(!mcd_begin_prompt(&blocked));
+    unsigned accepted=0, cases=0;
+    for (size_t n=0;n<=6;n++) for (size_t live=0;live<=6;live++)
+        for (unsigned bits=0;bits<8;bits++) {
+            bool eligible=mcd_target_unchanged(n,live,bits&1,bits&2,bits&4);
+            assert(eligible==((n==4 || n==5) && live==n && bits==7));
+            accepted+=eligible; ++cases;
+        }
+    assert(accepted==2 && cases==392);
+    puts("V4: 23 base assertions, bounded prompt tests and 392 target cases passed");
 }

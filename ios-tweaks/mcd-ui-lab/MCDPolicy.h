@@ -20,4 +20,27 @@ static inline bool mcd_can_filter(const MCDTabKind *kinds, size_t count, size_t 
     return count==4 || kinds[2]==MCD_GOLD;
 }
 static inline bool mcd_keep(MCDTabKind k) { return k==MCD_HOME||k==MCD_MINE; }
+
+// All calls are on the main queue. Re-activation never resets this budget.
+enum { MCD_PROMPT_LIMIT = 31 };
+typedef struct { unsigned attempts; bool queued, shown; } MCDPromptState;
+static inline bool mcd_queue_prompt(MCDPromptState *p) {
+    if (p->shown || p->queued || p->attempts >= MCD_PROMPT_LIMIT) return false;
+    p->queued = true;
+    return true;
+}
+static inline bool mcd_begin_prompt(MCDPromptState *p) {
+    if (!p->queued) return false;
+    p->queued = false;
+    if (p->shown || p->attempts >= MCD_PROMPT_LIMIT) return false;
+    ++p->attempts;
+    return true;
+}
+static inline void mcd_prompt_visible(MCDPromptState *p, bool visible) {
+    if (visible) p->shown = true;
+}
+static inline bool mcd_target_unchanged(size_t count, size_t current,
+                                        bool sameItems, bool matches, bool home) {
+    return (count == 4 || count == 5) && current == count && sameItems && matches && home;
+}
 #endif

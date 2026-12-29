@@ -14,7 +14,8 @@
 #error Define MCD_TARGET_BUILD with the authorized exact app build.
 #endif
 
-static BOOL MCDAsked = NO;
+static MCDPromptState MCDPrompt = {0};
+static __weak UIAlertController *MCDPendingPrompt;
 static id MCDObserver = nil;
 
 static MCDTabKind MCDKind(NSString *title) {
@@ -22,13 +23,16 @@ static MCDTabKind MCDKind(NSString *title) {
 }
 
 static UIWindow *MCDActiveWindow(void) {
+    UIWindow *found=nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (w.isKeyWindow && !w.hidden && w.rootViewController) return w;
+            if (!w.isKeyWindow || w.hidden || !w.rootViewController) continue;
+            if (found || w.windowLevel!=UIWindowLevelNormal || w.alpha<0.05) return nil;
+            found=w;
         }
     }
-    return nil;
+    return found;
 }
 static UIViewController *MCDTop(UIViewController *vc) {
     if (!vc) return nil;
@@ -144,6 +148,7 @@ static NSArray<UIView *> *MCDRowAt(UIView *parent, UIWindow *w) {
     CGRect b=w.bounds;
     NSMutableArray<UIView *> *items=[NSMutableArray array];
     for (UIView *child in parent.subviews) {
+        if ([child isKindOfClass:UITabBar.class]) continue;
         if (!MCDLive(child,w) || !MCDRowItemGeometry(MCDRect(child,w),b)) continue;
         // A potential row item must really be touchable, not underneath another page.
         if (!MCDTouchable(child,w)) continue;
@@ -171,6 +176,8 @@ static NSArray<UIView *> *MCDRowAt(UIView *parent, UIWindow *w) {
 static void MCDCollectRows(UIView *v, UIWindow *w, NSMutableArray<NSArray<UIView *> *> *rows, NSUInteger *budget, NSUInteger depth) {
     if (!v || !*budget || depth>24 || rows.count>1 || !MCDLive(v,w)) return;
     --*budget;
+    // Never reinterpret UIKit's own bar or its button hierarchy as a custom row.
+    if ([v isKindOfClass:UITabBar.class]) return;
     NSArray<UIView *> *items=MCDRowAt(v,w);
     if (items) [rows addObject:items];
     if (rows.count>1) return;
@@ -225,62 +232,101 @@ static NSString *MCDDiagnostic(UIWindow *w) {
     NSMutableIndexSet *visible=[NSMutableIndexSet indexSet]; NSUInteger budget=6000;
     MCDTrace(w,w,lines,visible,&budget,0);
     NSMutableArray<NSString *> *report=[NSMutableArray arrayWithObject:[NSString stringWithFormat:
-        @"UI实验3：首页标记 %@；匹配底部标签 %lu/5；* 表示触达该视图。",MCDAtHome(w)?@"有":@"未确认",(unsigned long)lines.count]];
+        @"UI实验4：首页标记 %@；匹配底部标签 %lu/5；* 表示触达该视图。",MCDAtHome(w)?@"有":@"未确认",(unsigned long)lines.count]];
     for (unsigned k=MCD_HOME;k<=MCD_MALL;k++) {
         [report addObject:lines[@(k)] ?: [NSString stringWithFormat:@"%@：未找到",MCDLabelName((MCDTabKind)k)]];
     }
     return [report componentsJoinedByString:@"\n"];
 }
-static BOOL MCDScheduled=NO;
-static void MCDScan(NSUInteger retries);
-static void MCDReady(NSUInteger retries);
-static void MCDAfterScan(NSUInteger seconds) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScan(5); });
+static void MCDScan(UIWindow *expected, NSUInteger retries);
+static void MCDReady(void);
+static void MCDAfterScan(UIWindow *expected, NSUInteger seconds) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScan(expected,5); });
 }
 static UIViewController *MCDPresenter(UIWindow *w) {
     UIViewController *root=w.rootViewController,*top=MCDTop(root);
-    if (!w || !top || !top.viewIfLoaded.window || root.presentedViewController ||
-        top.presentedViewController || [top isKindOfClass:UIAlertController.class]) return nil;
-    return top;
+    if (!w || !w.isKeyWindow || !top || top.viewIfLoaded.window!=w ||
+        root.presentedViewController || [top isKindOfClass:UIAlertController.class]) return nil;
+    for (UIViewController *p=top;p;p=p.parentViewController) {
+        if (p.presentedViewController || p.isBeingPresented || p.isBeingDismissed ||
+            p.isMovingToParentViewController || p.isMovingFromParentViewController ||
+            p.transitionCoordinator) return nil;
+        if (p==root) return top;
+    }
+    return nil;
 }
-static void MCDScan(NSUInteger retries) {
+static BOOL MCDSameItems(NSArray *before, NSArray *after) {
+    if (!before || before.count!=after.count) return NO;
+    for (NSUInteger i=0;i<before.count;i++) if (before[i]!=after[i]) return NO;
+    return YES;
+}
+static void MCDStopped(UIWindow *w, UIViewController *original, NSString *reason) {
+    // Never follow the user to another page or retry a failure notice.
+    if (!original || MCDActiveWindow()!=w || MCDPresenter(w)!=original) return;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 4：已停止"
+        message:reason preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+    [original presentViewController:a animated:YES completion:nil];
+}
+static void MCDScan(UIWindow *expected, NSUInteger retries) {
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
+    if (w && w!=expected) return;
     if (!top) {
-        if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScan(retries-1); });
+        if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScan(expected,retries-1); });
         return;
     }
     UITabBarController *tab=MCDNativeTab(w.rootViewController,0);
-    NSArray<UIViewController *> *keep=nil;
-    BOOL nativeSafe=tab && MCDCheckNativeTabs(tab,w,&keep);
-    NSArray<UIView *> *row=nativeSafe?nil:MCDCustomRow(w);
+    BOOL nativeSafe=tab && MCDCheckNativeTabs(tab,w,NULL);
+    BOOL nativeVisible=tab && tab.isViewLoaded && MCDLive(tab.tabBar,w);
+    NSArray<UIView *> *row=(nativeSafe || nativeVisible)?nil:MCDCustomRow(w);
+    NSArray *snapshot=nativeSafe?[tab.viewControllers copy]:row;
+    UIView *rowParent=row.firstObject.superview;
+    UIViewController *originalRoot=w.rootViewController;
+    BOOL home=MCDAtHome(w);
     NSUInteger count=nativeSafe?tab.viewControllers.count:row.count;
     NSString *diagnostic=MCDDiagnostic(w);
-    if (!nativeSafe && !row) {
-        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 3：诊断"
-            message:@"注入成功，但未找到唯一、可触达且顺序正确的底栏组合，没有修改。可复制诊断发给开发者（仅控件类型、尺寸与已知标签）。"
+    if (!home || (!nativeSafe && !row)) {
+        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 4：诊断"
+            message:(home ? @"没有找到唯一且符合条件的底栏，界面未改变。" : @"没有同时确认麦乐送和到店取餐，界面未改变。请停在首页顶部再扫描。")
             preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"复制诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ UIPasteboard.generalPasteboard.string=diagnostic; }]];
-        [a addAction:[UIAlertAction actionWithTitle:@"5 秒后重新扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(5); }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"5 秒后重新扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(w,5); }]];
         [a addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
         [top presentViewController:a animated:YES completion:nil];
         return;
     }
     NSString *message=[NSString stringWithFormat:@"检测到%@底栏（%lu 项），可尝试隐藏中间 %lu 项，仅保留首页和我的。请确认当前停在首页，试验后先不要实际点餐付款。重启恢复，自定义布局可能留空。",nativeSafe?@"原生":@"自定义",(unsigned long)count,(unsigned long)(count-2)];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 3：已识别" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 4：已识别" message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"确认在首页，试验隐藏" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.65*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
             UIWindow *active=MCDActiveWindow(); UIViewController *p=MCDPresenter(active);
-            if (!active || active!=w || !p) return;
+            if (!active || active!=w || p!=top || active.rootViewController!=originalRoot) return;
+            BOOL stillHome=MCDAtHome(active);
+            if (!stillHome) {
+                MCDStopped(w,top,@"首页标记已变化，未修改底栏。");
+                return;
+            }
             if (nativeSafe) {
                 UITabBarController *liveTab=MCDNativeTab(active.rootViewController,0);
                 NSArray<UIViewController *> *safeKeep=nil;
-                if (liveTab!=tab || liveTab.viewControllers.count!=count || !MCDCheckNativeTabs(liveTab,active,&safeKeep)) return;
+                BOOL valid=liveTab==tab && MCDCheckNativeTabs(liveTab,active,&safeKeep);
+                if (!mcd_target_unchanged(count,liveTab.viewControllers.count,
+                        MCDSameItems(snapshot,liveTab.viewControllers),valid,stillHome)) {
+                    MCDStopped(w,top,@"原生底栏或选中页面已变化，未修改底栏。");
+                    return;
+                }
                 UIViewController *selected=liveTab.selectedViewController;
                 [liveTab setViewControllers:safeKeep animated:NO];
                 if ([safeKeep containsObject:selected]) liveTab.selectedViewController=selected;
             } else {
-                NSArray<UIView *> *live=MCDCustomRow(active);
-                if (live.count!=count || ![live isEqualToArray:row]) return;
+                UITabBarController *now=MCDNativeTab(active.rootViewController,0);
+                BOOL nativeNow=now && now.isViewLoaded && MCDLive(now.tabBar,active);
+                NSArray<UIView *> *live=nativeNow?nil:MCDCustomRow(active);
+                BOOL valid=live && live.firstObject.superview==rowParent;
+                if (!mcd_target_unchanged(count,live.count,MCDSameItems(snapshot,live),valid,stillHome)) {
+                    MCDStopped(w,top,@"自定义底栏已变化或无法唯一确认，未修改底栏。");
+                    return;
+                }
                 NSMutableArray<UIView *> *changed=[NSMutableArray array];
                 NSMutableArray<NSNumber *> *wasEnabled=[NSMutableArray array];
                 for (NSUInteger i=1;i+1<count;i++) {
@@ -292,6 +338,7 @@ static void MCDScan(NSUInteger retries) {
                     if (!MCDTouchable(live.firstObject,active) || !MCDTouchable(live.lastObject,active)) {
                         for (NSUInteger i=0;i<changed.count;i++) { changed[i].hidden=NO; changed[i].userInteractionEnabled=wasEnabled[i].boolValue; }
                         [live.firstObject.superview layoutIfNeeded];
+                        MCDStopped(w,top,@"未能确认首页和我的均可触达，已恢复隐藏的控件。");
                     }
                 });
             }
@@ -301,23 +348,30 @@ static void MCDScan(NSUInteger retries) {
     [a addAction:[UIAlertAction actionWithTitle:@"不修改" style:UIAlertActionStyleCancel handler:nil]];
     [top presentViewController:a animated:YES completion:nil];
 }
-static void MCDSchedule(NSUInteger retries, NSUInteger seconds) {
-    if (MCDAsked || MCDScheduled) return;
-    MCDScheduled=YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{ MCDScheduled=NO; MCDReady(retries); });
+static void MCDSchedule(void) {
+    if (!mcd_queue_prompt(&MCDPrompt)) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (mcd_begin_prompt(&MCDPrompt)) MCDReady();
+    });
 }
-static void MCDReady(NSUInteger retries) {
-    if (MCDAsked) return;
+static void MCDReady(void) {
+    // Arm one bounded retry even if UIKit never calls the presentation completion.
+    MCDSchedule();
+    UIAlertController *pending=MCDPendingPrompt;
+    if (pending && (pending.isBeingPresented || pending.presentingViewController ||
+                    pending.viewIfLoaded.window)) return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDPresenter(w);
-    if (!top) { if (retries) MCDSchedule(retries-1,2); return; }
-    MCDAsked=YES;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 3：注入成功"
+    if (!top) return;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"麦当劳 UI 实验 4：注入成功"
         message:@"先让网络加载完成，停在首页，再进行扫描。扫描阶段只读取底栏结构，不修改界面。"
         preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"5 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(5); }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"15 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ MCDAfterScan(15); }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"不修改" style:UIAlertActionStyleCancel handler:nil]];
-    [top presentViewController:a animated:YES completion:nil];
+    [a addAction:[UIAlertAction actionWithTitle:@"5 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ mcd_prompt_visible(&MCDPrompt,true); MCDAfterScan(w,5); }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"15 秒后扫描" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act){ mcd_prompt_visible(&MCDPrompt,true); MCDAfterScan(w,15); }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"不修改" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *act){ mcd_prompt_visible(&MCDPrompt,true); }]];
+    MCDPendingPrompt=a;
+    [top presentViewController:a animated:YES completion:^{
+        mcd_prompt_visible(&MCDPrompt,a.presentingViewController!=nil && a.viewIfLoaded.window==w);
+    }];
 }
 __attribute__((constructor)) static void MCDStart(void) {
     @autoreleasepool {
@@ -327,9 +381,9 @@ __attribute__((constructor)) static void MCDStart(void) {
         if (![bundle isEqualToString:@MCD_TARGET_BUNDLE_ID] || ![version isEqualToString:@MCD_TARGET_VERSION] || ![build isEqualToString:@MCD_TARGET_BUILD]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             MCDObserver=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-                MCDSchedule(30,2);
+                MCDSchedule();
             }];
-            MCDSchedule(30,2);
+            MCDSchedule();
         });
     }
 }
