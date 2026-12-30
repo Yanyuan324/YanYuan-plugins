@@ -9,6 +9,7 @@ static NSArray<NSNumber *> *MCDStandaloneIndexes;
 static NSArray<NSString *> *MCDStandaloneTitles;
 static BOOL MCDStandaloneTwoMode=NO;
 static UIEdgeInsets MCDStandaloneOriginalInsets,MCDStandaloneAppliedInsets;
+static BOOL MCDStandaloneParkedChild=NO;
 static BOOL MCDStandaloneOwnsHidden=NO,MCDStandaloneOwnsInsets=NO,MCDStandaloneApplying=NO;
 
 static BOOL MCDStandaloneRootSelected(UITabBarController *tabs, UIViewController *top) {
@@ -283,12 +284,12 @@ static void MCDStandaloneRestoreOriginalBarVisibility(UITabBarController *tabs){
 }
 static void MCDStandaloneClearOwnership(void) {
     MCDStandaloneOwner=nil;MCDStandaloneControllers=nil;MCDStandaloneItems=nil;
-    MCDStandaloneOwnsHidden=NO;MCDStandaloneOwnsInsets=NO;MCDStandaloneBarLock=NO;MCDStandaloneLockedBar=nil;
+    MCDStandaloneParkedChild=NO;MCDStandaloneOwnsHidden=NO;MCDStandaloneOwnsInsets=NO;MCDStandaloneBarLock=NO;MCDStandaloneLockedBar=nil;
 }
 static void MCDRestoreStandalone(void) {
     MCDGuardStop();
     ++MCDStandaloneGeneration;++MCDStandaloneAttemptSerial;
-    MCDStandaloneAttemptSuspended=NO;MCDStandaloneSelecting=NO;
+    MCDStandaloneParkedChild=NO;MCDStandaloneAttemptSuspended=NO;MCDStandaloneSelecting=NO;
     MCDStandalonePending=NO;MCDStandaloneApplying=NO;
     UITabBarController *tabs=MCDStandaloneOwner;
     UIViewController *host=MCDStandaloneHost;
@@ -311,6 +312,45 @@ static void MCDRestoreStandalone(void) {
     if(tabs&&MCDStandaloneOwnsHidden&&!MCDStandaloneSelectedIsRoot(tabs))return;
     if(tabs&&MCDStandaloneOwnsHidden)MCDStandaloneRestoreOriginalBarVisibility(tabs);
     MCDStandaloneClearOwnership();
+}
+// V59: suspend only our own bar on a proven child push. Keep the exact
+// original bar lock and host for the return; do not reserve its extra inset
+// on a child page that normally hides the tab bar.
+static BOOL MCDStandaloneParkForChild(UITabBarController *tabs){
+    if(!MCDStandaloneEnabled||!tabs||tabs!=MCDStandaloneOwner||!MCDStandalonePanel||
+       !MCDStandaloneModel(tabs)||MCDStandalonePanel.superview!=tabs.viewIfLoaded||
+       !MCDStandaloneOwnsHidden||!MCDStandaloneBarLock||MCDStandaloneLockedBar!=tabs.tabBar)return NO;
+    if(!MCDStandaloneParkedChild){
+        MCDStandaloneSuspendAttempts();MCDStandaloneParkedChild=YES;
+        MCDStandalonePanel.userInteractionEnabled=NO;MCDStandalonePanel.hidden=YES;
+        MCDLogRecord(@"glass_park_child",tabs,1,0,0,NO);
+    }
+    if(MCDStandaloneOwnsInsets){
+        UIEdgeInsets current=tabs.additionalSafeAreaInsets;
+        if(fabs(current.bottom-MCDStandaloneAppliedInsets.bottom)<0.5){
+            current.bottom=MCDStandaloneOriginalInsets.bottom;tabs.additionalSafeAreaInsets=current;
+        }else if(fabs(current.bottom-MCDStandaloneOriginalInsets.bottom)>=0.5)return NO;
+    }
+    return YES;
+}
+static void MCDStandalonePrepareParkedReturn(UIViewController *root){
+    UITabBarController *tabs=MCDStandaloneOwner;
+    if(!MCDStandaloneParkedChild||!root||!tabs||!MCDStandaloneModel(tabs)||
+       !MCDStandaloneRootSelected(tabs,root)||!MCDStandaloneSelectedIsRoot(tabs)||
+       !MCDStandalonePanel||MCDStandalonePanel.superview!=tabs.viewIfLoaded||
+       !MCDStandaloneOwnsHidden||MCDStandaloneLockedBar!=tabs.tabBar||!MCDStandaloneBarLock)return;
+    // No hit testing or layout forcing mid-pop. The stable root repair
+    // reveals the already installed glass host; scoped bar lock blocks
+    // the native five-tab bar as soon as the selected stack is root.
+    if(@available(iOS 18.0,*)){
+        if(!tabs.isTabBarHidden)[tabs setTabBarHidden:YES animated:NO];
+        if(!tabs.tabBar.hidden)MCDStandaloneBarSetHidden(tabs.tabBar,@selector(setHidden:),YES);
+    }
+    UIEdgeInsets current=tabs.additionalSafeAreaInsets;
+    if(MCDStandaloneOwnsInsets&&fabs(current.bottom-MCDStandaloneOriginalInsets.bottom)<0.5){
+        current.bottom=MCDStandaloneAppliedInsets.bottom;tabs.additionalSafeAreaInsets=current;
+    }
+    MCDLogRecord(@"glass_prepare_return",root,1,0,0,YES);
 }
 static void MCDStandaloneFlushPending(UIWindow *w,UIViewController *top) {
     if(MCDStandalonePanel||!MCDStandaloneOwnsHidden)return;
@@ -384,6 +424,7 @@ static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
         }
         if(!CGRectEqualToRect(MCDStandalonePanel.frame,frame))MCDStandalonePanel.frame=frame;
         MCDStandalonePanel.hidden=NO;
+        if(MCDStandaloneParkedChild)MCDStandalonePanel.userInteractionEnabled=YES;
         [tabs.view bringSubviewToFront:MCDStandalonePanel];
         MCDStandaloneSelection(tabs);
         [MCDStandalonePanel layoutIfNeeded];
@@ -395,6 +436,7 @@ static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
             else MCDStandaloneRepairDetail=@"原生控制器或安全区验证失效";
             return NO;
         }
+        if(MCDStandaloneParkedChild){MCDStandaloneParkedChild=NO;MCDLogRecord(@"glass_return_ready",top,1,0,0,NO);}
         return YES;
     }
     MCDStandaloneRepairDetail=@"系统版本不支持";return NO;
@@ -405,6 +447,7 @@ static void MCDStandaloneAfterSelection(NSUInteger generation,NSUInteger retries
     UIWindow *w=MCDActiveWindow();
     MCDPresenterReason reason=MCD_PRESENTER_READY;
     UIViewController *top=MCDDiagnosticPresenterWithReason(w,&reason);
+    if(MCDParkRetainedChild(w))return;
     if(!top){
         if(mcd_presenter_action(reason)==MCD_PRESENTER_ACT_SUSPEND){
             MCDStandaloneVerifyRetries=retries;MCDStandaloneSuspendAttempts();return;

@@ -317,7 +317,7 @@ for section, items in groups:
     ids=[int(n) for n in re.findall(r"@(\d+)",items)]
     assert len(ids)==len(set(ids))
     switchids.extend(ids)
-assert sorted(switchids)==sorted([1,2,3,4,8,9,10,20,21,22,200]+list(range(100,104))+[117])
+assert sorted(switchids)==sorted([1,2,3,4,8,9,10,11,20,21,22,200]+list(range(100,104))+[117])
 services=re.search(r"self.servicesExpanded\?@\[([^\]]+)\]:@\[@208\]",mapping)
 assert services and [int(n) for n in re.findall(r"@(\d+)",services.group(1))]==[208]+list(range(104,117))
 assert "self.servicesExpanded=!self.servicesExpanded" in settings
@@ -593,7 +593,7 @@ for tok in ("numberOfRows","numberOfSections","reloadData","beginUpdates","endUp
 assert "UITabBarController *tabs=MCDSafeEndpointRoot(w,top);" in apply
 ordered(apply,"MCDSafeEndpointRoot(w,top)","MCDSkinTargets(w,top)","MCDSkinDressPair(targets,w)")
 appear=main.split("static void MCDObserveRootAppearance(",1)[1].split("\n}",1)[0]
-ordered(appear,"@selector(viewWillAppear:)","method_getNumberOfArguments(method)!=3","controller!=MCDRetainedHomeRoot&&controller!=MCDRetainedMineRoot","original(controller,sel,animated);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller)")
+ordered(appear,"@selector(viewWillAppear:)","method_getNumberOfArguments(method)!=3","controller!=MCDRetainedHomeRoot&&controller!=MCDRetainedMineRoot","original(controller,sel,animated);MCDStandalonePrepareParkedReturn(controller);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller)")
 for tok in ("numberOfRows","reloadData","beginUpdates","endUpdates","hitTest:"):
     assert tok not in appear
 ordered(main,"if(!image||![[NSString stringWithUTF8String:image] hasPrefix:appPrefix])return;","MCDObserveRootAppearance(cls);")
@@ -607,7 +607,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 58" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 59" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -809,3 +809,43 @@ assert 'UIImageRenderingModeAlwaysTemplate' in skin and 'matches.count==1?matche
 assert 'MCDClassicYellowAsset(header.image)' in skin and 'CGRectOffset(MCDSkinHeaderCover.bounds,-16.0' in skin
 assert 'if(i==2&&MCDClassicHeaderEnabled)continue;' in skin
 print('V58 independent header, actual native yellow artwork offset, exact instance style interception and adjacent coin identity passed')
+
+# V59: preserve only actual root-owned state across a verified pushed stack;
+# business controllers never receive a visual pass.
+child=main.split('static UINavigationController *MCDRetainedChildNavigation(',1)[1].split('\n}',1)[0]
+assert all(x in child for x in ('stack.count<2','stack.firstObject!=root','stack.lastObject!=child','child.navigationController!=nav','root.navigationController!=nav','tabs.selectedViewController!=container','nav.presentedViewController','tabs.presentedViewController'))
+park=main.split('static BOOL MCDParkRetainedChild(UIWindow *w){',1)[1].split('\n}',1)[0]
+assert all(x in park for x in ('MCDRetainedChildNavigation(w)','MCDStandaloneParkForChild','MCDObservationStopPage','MCDDetachMine','hidesBottomBarWhenPushed'))
+assert all(x not in park for x in ('MCDClearRetainedRootEffects','MCDApplyMy','MCDApplySkin','MCDRestoreHome','MCDRestoreMy'))
+refresh=main.split('static void MCDRefreshBinding(void) {',1)[1].split('\n}',1)[0]
+ordered(refresh,'MCDParkRetainedChild(w)','MCDStandaloneResumeAttempts','MCDClearRetainedRootEffects')
+standalone_park=tabs.split('static BOOL MCDStandaloneParkForChild(',1)[1].split('\n}',1)[0]
+assert 'MCDStandalonePanel.hidden=YES' in standalone_park and 'MCDStandaloneOriginalInsets.bottom' in standalone_park
+assert 'MCDStandalonePrepareParkedReturn(controller)' in appear
+assert 'MCD59RestaurantArrow(icons,restaurant,w,scale)' in skin and 'skin_arrow_match' in skin
+assert 'addCurveToPoint' in skin and 'MCDClassicShadowLayer.shadowPath=path.CGPath' in skin
+assert 'insertSublayer:MCDSkinCardShadowLayer below:branch.layer' in skin and 'MCDSkinApplyCardShadow();MCDSkinApplyContrast(w,top)' in skin
+print('V59 verified pushed-child parking, root return continuity, curved native header, soft shadows, and switch icon identity passed')
+
+# State-model checks: preserve only a proven navigation child, never a new
+# root, unrelated controller, or modal. A child without native hidden bar
+# retains root state but restores the bar.
+def park_state(same_tabs, same_roots, endpoint, nav, stack_depth, child_is_top, modal, hidden_by_native):
+    keep = same_tabs and same_roots and endpoint and nav and stack_depth >= 2 and child_is_top and not modal
+    return keep, keep and hidden_by_native
+assert park_state(True,True,True,True,2,True,False,True)==(True,True)
+assert park_state(True,True,True,True,3,True,False,False)==(True,False)
+for n in (0,1,2,3,5):
+    flags=[True,True,True,True,2,True,False,True]
+    flags[n]=False
+    assert park_state(*flags)==(False,False)
+assert park_state(True,True,True,True,1,True,False,True)==(False,False)
+assert park_state(True,True,True,True,2,True,True,True)==(False,False)
+
+# V59 decorative-only approved A artwork. Never invent an order or alter native
+# business controls. Existing content wins, and the animation pauses offscreen.
+emblem=skin.split('static void MCDHomeEmblemApply(',1)[1].split('\n}',1)[0]
+assert all(x in emblem for x in ('MCDHomeEmblemEnabled','MCDSafeEndpointRoot','MCDHomeEmblemOccupied','MCDShortcutsContent.hidden','MCDMarketingContent.hidden','MCDYellowContent.hidden','userInteractionEnabled=NO','UIAccessibilityIsReduceMotionEnabled','sweep.duration=5.8'))
+assert 'MCDHomeEmblemPause()' in main and 'MCDHomeEmblemRemove();' in skin
+assert 'tag==11' in settings and 'homeEmblem' in settings
+print('V59 approved metallic vector emblem, true empty-area guard and reduced-motion handling passed')

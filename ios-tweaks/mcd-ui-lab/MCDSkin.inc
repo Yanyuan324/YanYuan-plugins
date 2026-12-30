@@ -46,6 +46,9 @@ static NSArray *MCDSkinImages;
 static NSMapTable<UIImageView *,id> *MCDSkinOriginals,*MCDSkinReplacements;
 static __weak UIImageView *MCDSkinHeader;
 static UIImageView *MCDSkinHeaderCover,*MCDClassicArtView;
+static UIView *MCDClassicYellowSurface;
+static CAShapeLayer *MCDClassicCurveMask,*MCDClassicShadowLayer;
+static CALayer *MCDSkinCardShadowLayer;
 static UIImage *MCDClassicNativeArt;
 static __weak UIImage *MCDClassicCheckedArt;
 static BOOL MCDSkinTargetStillApplied(UIImageView *v,UIImage *expected);
@@ -57,7 +60,8 @@ static BOOL MCDSkinHeaderCoverValid(void){
     if(!MCDSkinUseWholeArt&&!MCDClassicHeaderEnabled)return MCDSkinTargetStillApplied(MCDSkinHeader,MCDSkinImages[2]);
     return MCDSkinHeaderCover&&MCDSkinHeaderCover.superview==MCDSkinHeader&&
         MCDSkinHeaderCover.image==(MCDClassicHeaderEnabled?nil:MCDSkinImages[2])&&!MCDSkinHeaderCover.hidden&&
-        CGRectEqualToRect(MCDSkinHeaderCover.frame,MCDSkinHeader.bounds);
+        CGRectEqualToRect(MCDSkinHeaderCover.frame,MCDSkinHeader.bounds)&&
+        (!MCDClassicHeaderEnabled||(MCDClassicYellowSurface.superview==MCDSkinHeaderCover&&MCDClassicCurveMask.path&&MCDClassicShadowLayer.superlayer==MCDSkinHeaderCover.layer));
 }
 // The original decorative header may contain the seasonal mascot. Only
 // retain an actual yellow native asset, never fabricate or move live controls.
@@ -77,7 +81,7 @@ static BOOL MCDClassicYellowAsset(UIImage *image){
 static void MCDSkinEnsureHeaderCover(UIImageView *header){
     if((!MCDSkinUseWholeArt&&!MCDClassicHeaderEnabled)||!header||header!=MCDSkinHeader||MCDSkinImages.count!=3)return;
     if(MCDSkinHeaderCover.superview!=header){
-        [MCDSkinHeaderCover removeFromSuperview];MCDClassicArtView=nil;
+        [MCDSkinHeaderCover removeFromSuperview];MCDClassicArtView=nil;MCDClassicYellowSurface=nil;MCDClassicCurveMask=nil;[MCDClassicShadowLayer removeFromSuperlayer];MCDClassicShadowLayer=nil;
         MCDSkinHeaderCover=[[UIImageView alloc] initWithFrame:header.bounds];
         MCDSkinHeaderCover.userInteractionEnabled=NO;MCDSkinHeaderCover.accessibilityElementsHidden=YES;
         MCDSkinHeaderCover.backgroundColor=[UIColor colorWithWhite:240.0/255.0 alpha:1];
@@ -87,24 +91,48 @@ static void MCDSkinEnsureHeaderCover(UIImageView *header){
         MCDLogRecord(@"skin_header_cover_installed",header,0,0,0,NO);
     }
     MCDSkinHeaderCover.frame=header.bounds;
-    UIColor *color=MCDClassicHeaderEnabled?[UIColor colorWithRed:1 green:0.7569 blue:0.0275 alpha:1]:[UIColor colorWithWhite:240.0/255.0 alpha:1];
+    UIColor *color=[UIColor colorWithWhite:240.0/255.0 alpha:1];
     if(![MCDSkinHeaderCover.backgroundColor isEqual:color])MCDSkinHeaderCover.backgroundColor=color;
     UIImage *image=MCDClassicHeaderEnabled?nil:MCDSkinImages[2];if(MCDSkinHeaderCover.image!=image)MCDSkinHeaderCover.image=image;
     if(MCDClassicHeaderEnabled){
+        // Keep an opaque neutral base below the arc so a seasonal image
+        // cannot reappear even if the native header changes its height.
+        if(MCDClassicYellowSurface.superview!=MCDSkinHeaderCover){
+            MCDClassicYellowSurface=[UIView new];MCDClassicYellowSurface.userInteractionEnabled=NO;
+            MCDClassicYellowSurface.accessibilityElementsHidden=YES;
+            MCDClassicYellowSurface.backgroundColor=[UIColor colorWithRed:1 green:0.7569 blue:0.0275 alpha:1];
+            MCDClassicCurveMask=[CAShapeLayer layer];MCDClassicCurveMask.fillColor=UIColor.blackColor.CGColor;
+            MCDClassicYellowSurface.layer.mask=MCDClassicCurveMask;
+            [MCDSkinHeaderCover addSubview:MCDClassicYellowSurface];
+            MCDClassicShadowLayer=[CAShapeLayer layer];MCDClassicShadowLayer.fillColor=MCDClassicYellowSurface.backgroundColor.CGColor;
+            MCDClassicShadowLayer.shadowColor=UIColor.blackColor.CGColor;MCDClassicShadowLayer.shadowOpacity=.11;
+            MCDClassicShadowLayer.shadowRadius=4;MCDClassicShadowLayer.shadowOffset=CGSizeMake(0,2);
+            [MCDSkinHeaderCover.layer insertSublayer:MCDClassicShadowLayer below:MCDClassicYellowSurface.layer];
+        }
+        CGRect bounds=MCDSkinHeaderCover.bounds;CGFloat width=CGRectGetWidth(bounds),k=width/440.0;
+        if(MCDClassicShadowLayer.superlayer!=MCDSkinHeaderCover.layer)[MCDSkinHeaderCover.layer insertSublayer:MCDClassicShadowLayer below:MCDClassicYellowSurface.layer];
+        if(!CGRectEqualToRect(MCDClassicYellowSurface.frame,bounds)||!MCDClassicCurveMask.path){
+            [CATransaction begin];[CATransaction setDisableActions:YES];
+            MCDClassicYellowSurface.frame=bounds;MCDClassicCurveMask.frame=MCDClassicYellowSurface.bounds;
+            UIBezierPath *path=[UIBezierPath bezierPath];[path moveToPoint:CGPointZero];
+            [path addLineToPoint:CGPointMake(width,0)];[path addLineToPoint:CGPointMake(width,180*k)];
+            [path addCurveToPoint:CGPointMake(0,180*k) controlPoint1:CGPointMake(width-30*k,244*k) controlPoint2:CGPointMake(30*k,244*k)];
+            [path closePath];MCDClassicCurveMask.path=path.CGPath;MCDClassicShadowLayer.frame=bounds;MCDClassicShadowLayer.path=path.CGPath;MCDClassicShadowLayer.shadowPath=path.CGPath;[CATransaction commit];
+        }
         if(header.image&&header.image!=MCDClassicCheckedArt){
             MCDClassicCheckedArt=header.image;if(MCDClassicYellowAsset(header.image)){MCDClassicNativeArt=header.image;MCDLogRecord(@"skin_classic_native_art",header,1,0,0,NO);}
         }
         if(MCDClassicNativeArt){
-            if(MCDClassicArtView.superview!=MCDSkinHeaderCover){
+            if(MCDClassicArtView.superview!=MCDClassicYellowSurface){
                 MCDClassicArtView=[UIImageView new];MCDClassicArtView.userInteractionEnabled=NO;
                 MCDClassicArtView.accessibilityElementsHidden=YES;MCDClassicArtView.contentMode=UIViewContentModeScaleToFill;
-                MCDSkinHeaderCover.clipsToBounds=YES;[MCDSkinHeaderCover addSubview:MCDClassicArtView];
+                MCDSkinHeaderCover.clipsToBounds=YES;[MCDClassicYellowSurface addSubview:MCDClassicArtView];
             }
             CGRect f=CGRectOffset(MCDSkinHeaderCover.bounds,-16.0*CGRectGetWidth(header.bounds)/440.0,0);
             if(!CGRectEqualToRect(MCDClassicArtView.frame,f))MCDClassicArtView.frame=f;
             if(MCDClassicArtView.image!=MCDClassicNativeArt)MCDClassicArtView.image=MCDClassicNativeArt;
         }
-    }else{[MCDClassicArtView removeFromSuperview];MCDClassicArtView=nil;}
+    }else{[MCDClassicYellowSurface removeFromSuperview];MCDClassicArtView=nil;MCDClassicYellowSurface=nil;MCDClassicCurveMask=nil;[MCDClassicShadowLayer removeFromSuperlayer];MCDClassicShadowLayer=nil;}
     if(header.subviews.lastObject!=MCDSkinHeaderCover)[header bringSubviewToFront:MCDSkinHeaderCover];
 }
 static CGRect MCDSkinOriginalHeaderFrame,MCDSkinAppliedHeaderFrame;
@@ -113,7 +141,124 @@ static __weak UIView *MCDSkinPairHost;
 static __weak UIImageView *MCDSkinPairLeft,*MCDSkinPairRight;
 static CGRect MCDSkinPairLeftFrame,MCDSkinPairRightFrame;
 static NSArray *MCDSkinPairStamp;
+// V59: approved A emblem, native vector art with a restrained metallic
+// sweep. It is decorative only; no order data or network requests.
+// The original app's real order/status controls are never replaced.
+static BOOL MCDHomeEmblemEnabled=NO;
+static UIView *MCDHomeEmblemView;
+static CAGradientLayer *MCDHomeEmblemGradient;
+static __weak UIViewController *MCDHomeEmblemRoot;
+static void MCDHomeEmblemPause(void){
+    [MCDHomeEmblemGradient removeAnimationForKey:@"mcd.gold.sweep"];
+}
+static void MCDHomeEmblemRemove(void){
+    MCDHomeEmblemPause();[MCDHomeEmblemView removeFromSuperview];
+    MCDHomeEmblemView=nil;MCDHomeEmblemGradient=nil;MCDHomeEmblemRoot=nil;
+}
+static UIBezierPath *MCDHomeEmblemArtwork(CGSize size){
+    UIBezierPath *p=[UIBezierPath bezierPath];
+    // Large golden arches behind the grouped food illustrations.
+    [p moveToPoint:CGPointMake(70,70)];
+    [p addCurveToPoint:CGPointMake(95,12) controlPoint1:CGPointMake(75,36) controlPoint2:CGPointMake(83,12)];
+    [p addCurveToPoint:CGPointMake(116,70) controlPoint1:CGPointMake(108,12) controlPoint2:CGPointMake(114,42)];
+    [p addCurveToPoint:CGPointMake(137,12) controlPoint1:CGPointMake(118,42) controlPoint2:CGPointMake(124,12)];
+    [p addCurveToPoint:CGPointMake(160,63) controlPoint1:CGPointMake(150,12) controlPoint2:CGPointMake(158,39)];
+    // Fries sticks and folded paper carton, left of hamburger.
+    [p moveToPoint:CGPointMake(13,76)];[p addLineToPoint:CGPointMake(10,61)];[p addQuadCurveToPoint:CGPointMake(17,59) controlPoint:CGPointMake(10,57)];[p addLineToPoint:CGPointMake(19,81)];
+    [p moveToPoint:CGPointMake(22,82)];[p addLineToPoint:CGPointMake(22,53)];[p addQuadCurveToPoint:CGPointMake(29,53) controlPoint:CGPointMake(26,48)];[p addLineToPoint:CGPointMake(29,85)];
+    [p moveToPoint:CGPointMake(33,85)];[p addLineToPoint:CGPointMake(34,46)];[p addQuadCurveToPoint:CGPointMake(42,46) controlPoint:CGPointMake(38,42)];[p addLineToPoint:CGPointMake(42,85)];
+    [p moveToPoint:CGPointMake(47,84)];[p addLineToPoint:CGPointMake(49,55)];[p addQuadCurveToPoint:CGPointMake(56,55) controlPoint:CGPointMake(53,50)];[p addLineToPoint:CGPointMake(55,81)];
+    [p moveToPoint:CGPointMake(60,79)];[p addLineToPoint:CGPointMake(63,62)];[p addQuadCurveToPoint:CGPointMake(69,65) controlPoint:CGPointMake(69,58)];[p addLineToPoint:CGPointMake(66,75)];
+    [p moveToPoint:CGPointMake(7,72)];[p addCurveToPoint:CGPointMake(68,73) controlPoint1:CGPointMake(20,90) controlPoint2:CGPointMake(51,96)];
+    [p addLineToPoint:CGPointMake(72,72)];[p addLineToPoint:CGPointMake(68,83)];
+    [p moveToPoint:CGPointMake(7,72)];[p addLineToPoint:CGPointMake(18,128)];[p addQuadCurveToPoint:CGPointMake(59,128) controlPoint:CGPointMake(37,125)];
+    // Small arches on carton, kept intentionally understated.
+    [p moveToPoint:CGPointMake(30,113)];[p addQuadCurveToPoint:CGPointMake(37,97) controlPoint:CGPointMake(32,96)];[p addQuadCurveToPoint:CGPointMake(43,113) controlPoint:CGPointMake(42,97)];[p addQuadCurveToPoint:CGPointMake(48,97) controlPoint:CGPointMake(44,97)];[p addQuadCurveToPoint:CGPointMake(55,113) controlPoint:CGPointMake(52,96)];
+    // Hamburger, with filled-looking but open outline bun and stacked layers.
+    [p moveToPoint:CGPointMake(65,98)];[p addCurveToPoint:CGPointMake(97,76) controlPoint1:CGPointMake(64,85) controlPoint2:CGPointMake(78,76)];
+    [p addCurveToPoint:CGPointMake(130,98) controlPoint1:CGPointMake(117,76) controlPoint2:CGPointMake(132,85)];[p addLineToPoint:CGPointMake(65,98)];
+    [p appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(63,100,69,8) cornerRadius:4]];
+    [p moveToPoint:CGPointMake(66,112)];[p addLineToPoint:CGPointMake(88,112)];[p addLineToPoint:CGPointMake(99,117)];[p addLineToPoint:CGPointMake(110,112)];[p addLineToPoint:CGPointMake(130,112)];
+    [p appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(62,116,72,7) cornerRadius:3.5]];
+    [p moveToPoint:CGPointMake(65,124)];[p addQuadCurveToPoint:CGPointMake(74,133) controlPoint:CGPointMake(66,133)];[p addLineToPoint:CGPointMake(121,133)];[p addQuadCurveToPoint:CGPointMake(132,124) controlPoint:CGPointMake(131,133)];
+    // Cola cup, lid, and a bent straw, right of hamburger.
+    [p moveToPoint:CGPointMake(132,79)];[p addLineToPoint:CGPointMake(137,70)];[p addLineToPoint:CGPointMake(169,70)];[p addLineToPoint:CGPointMake(174,79)];
+    [p moveToPoint:CGPointMake(153,70)];[p addLineToPoint:CGPointMake(160,52)];[p addLineToPoint:CGPointMake(176,48)];[p addLineToPoint:CGPointMake(178,53)];[p addLineToPoint:CGPointMake(165,57)];[p addLineToPoint:CGPointMake(161,70)];
+    [p appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(128,80,48,7) cornerRadius:3]];
+    [p moveToPoint:CGPointMake(135,88)];[p addLineToPoint:CGPointMake(140,131)];[p addLineToPoint:CGPointMake(167,131)];[p addLineToPoint:CGPointMake(173,88)];
+    [p applyTransform:CGAffineTransformMakeScale(size.width/180.0,size.height/140.0)];
+    return p;
+}
+static BOOL MCDHomeEmblemOccupied(UIView *view,UIView *root,UIWindow *w,CGRect region,NSUInteger depth,NSUInteger *budget){
+    if(!view||view==MCDHomeEmblemView||!MCDLive(view,w)||depth>25||!(*budget))return NO;--*budget;
+    CGRect f=[view convertRect:view.bounds toView:root];
+    if(!CGRectIntersectsRect(f,region))return NO;
+    CGRect intersect=CGRectIntersection(f,region);
+    BOOL intersects=intersect.size.width>3&&intersect.size.height>3;
+    if(intersects&&view!=root){
+        if([view isKindOfClass:UILabel.class]&&((UILabel *)view).text.length)return YES;
+        if([view isKindOfClass:UIControl.class]&&view.userInteractionEnabled)return YES;
+        if([view isKindOfClass:UITextView.class]||[view isKindOfClass:UITextField.class])return YES;
+        // Full-width decorative backgrounds are not content. Bounded live
+        // images (including order/status icons) must stay unobstructed.
+        if([view isKindOfClass:UIImageView.class]&&((UIImageView *)view).image&&f.size.width<root.bounds.size.width*.8)return YES;
+    }
+    for(UIView *child in view.subviews)if(MCDHomeEmblemOccupied(child,root,w,region,depth+1,budget))return YES;
+    return NO;
+}
+static void MCDHomeEmblemApply(UIWindow *w,UIViewController *root){
+    if(!MCDHomeEmblemEnabled||!MCDSkinEnabled||!MCDSkinPairHost||!MCDSkinPairLayer||
+       MCDSkinPairLayer.superlayer!=MCDSkinPairHost.layer||!w||!root||MCDTop(w.rootViewController)!=root||
+       !MCDSafeEndpointRoot(w,root)||MCDSafeEndpointRoot(w,root).selectedIndex!=0||
+       !MCDInside(MCDSkinPairHost,root.viewIfLoaded)||
+       !MCDShortcutsEnabled||!MCDMarketingEnabled||!MCDYellowEnabled||
+       !MCDShortcutsApplied||!MCDMarketingApplied||!MCDYellowApplied||
+       !MCDShortcutsContent.hidden||!MCDMarketingContent.hidden||!MCDYellowContent.hidden){
+        MCDHomeEmblemRemove();return;
+    }
+    UIView *view=root.viewIfLoaded;
+    CGRect card=[MCDSkinPairHost convertRect:MCDSkinPairLayer.frame toView:view];
+    CGFloat width=MIN(146.0,view.bounds.size.width*.32),height=width*140.0/180.0;
+    CGFloat bottom=MIN(CGRectGetMaxY(view.bounds),CGRectGetMaxY([w convertRect:w.safeAreaLayoutGuide.layoutFrame toView:view])-92);
+    CGFloat top=CGRectGetMaxY(card)+32;
+    if(bottom-top<height+26||width<90){MCDHomeEmblemRemove();return;}
+    CGRect frame=CGRectMake(CGRectGetMidX(view.bounds)-width/2,(top+bottom-height)/2,width,height);
+    NSUInteger budget=2800;
+    if(MCDHomeEmblemOccupied(view,view,w,CGRectInset(frame,-10,-10),0,&budget)||!budget){
+        MCDHomeEmblemRemove();MCDLogRecord(@"home_emblem_occupied",root,1,0,0,YES);return;
+    }
+    if(MCDHomeEmblemRoot!=root||MCDHomeEmblemView.superview!=view){MCDHomeEmblemRemove();}
+    if(!MCDHomeEmblemView){
+        MCDHomeEmblemRoot=root;MCDHomeEmblemView=[[UIView alloc] initWithFrame:frame];
+        MCDHomeEmblemView.userInteractionEnabled=NO;MCDHomeEmblemView.accessibilityElementsHidden=YES;
+        MCDHomeEmblemView.backgroundColor=UIColor.clearColor;
+        MCDHomeEmblemGradient=[CAGradientLayer layer];MCDHomeEmblemGradient.startPoint=CGPointMake(0,.7);MCDHomeEmblemGradient.endPoint=CGPointMake(1,.25);
+        UIColor *dark=[UIColor colorWithRed:.64 green:.43 blue:.13 alpha:1],*gold=[UIColor colorWithRed:.82 green:.61 blue:.24 alpha:1],*shine=[UIColor colorWithRed:.96 green:.84 blue:.55 alpha:1];
+        MCDHomeEmblemGradient.colors=@[(__bridge id)dark.CGColor,(__bridge id)gold.CGColor,(__bridge id)shine.CGColor,(__bridge id)gold.CGColor,(__bridge id)dark.CGColor];
+        MCDHomeEmblemGradient.locations=@[@0,@.25,@.50,@.75,@1];[MCDHomeEmblemView.layer addSublayer:MCDHomeEmblemGradient];
+        [view addSubview:MCDHomeEmblemView];
+        MCDLogRecord(@"home_emblem_installed",root,0,0,0,NO);
+    }
+    [CATransaction begin];[CATransaction setDisableActions:YES];
+    if(!CGRectEqualToRect(MCDHomeEmblemView.frame,frame)||!MCDHomeEmblemGradient.mask){
+        MCDHomeEmblemView.frame=frame;MCDHomeEmblemGradient.frame=MCDHomeEmblemView.bounds;
+        CAShapeLayer *mask=[CAShapeLayer layer];mask.frame=MCDHomeEmblemView.bounds;
+        mask.path=MCDHomeEmblemArtwork(frame.size).CGPath;mask.fillColor=UIColor.clearColor.CGColor;
+        mask.strokeColor=UIColor.blackColor.CGColor;mask.lineWidth=2.5*width/180.0;mask.lineCap=kCALineCapRound;mask.lineJoin=kCALineJoinRound;
+        MCDHomeEmblemGradient.mask=mask;
+    }
+    [CATransaction commit];
+    if(UIAccessibilityIsReduceMotionEnabled()||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)MCDHomeEmblemPause();
+    else if(![MCDHomeEmblemGradient animationForKey:@"mcd.gold.sweep"]){
+        CABasicAnimation *sweep=[CABasicAnimation animationWithKeyPath:@"locations"];
+        sweep.fromValue=@[@0,@0,@.02,@.05,@1];sweep.toValue=@[@0,@.95,@.98,@1,@1];
+        sweep.duration=5.8;sweep.repeatCount=HUGE_VALF;sweep.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [MCDHomeEmblemGradient addAnimation:sweep forKey:@"mcd.gold.sweep"];
+    }
+}
 static void MCDSkinRemovePair(void){
+    MCDHomeEmblemRemove();
+    [MCDSkinCardShadowLayer removeFromSuperlayer];MCDSkinCardShadowLayer=nil;
     if(MCDSkinPairLayer)MCDLogRecord(@"skin_pair_removed",MCDSkinPairHost,0,0,0,NO);
     [MCDSkinPairLayer removeFromSuperlayer];MCDSkinPairLayer=nil;MCDSkinPairHost=nil;MCDSkinPairStamp=nil;MCDSkinPairLeft=nil;MCDSkinPairRight=nil;MCDSkinPairLeftFrame=CGRectZero;MCDSkinPairRightFrame=CGRectZero;
 }
@@ -373,7 +518,7 @@ static BOOL MCD58HeaderOwned(UIView *v,MCD58HeaderLock *lock){
        MCDSkinHeader.superview!=lock.hero||!MCDInside(v,lock.hero)||!MCDInside(lock.hero,lock.root.viewIfLoaded))return NO;
     CGRect r=[v convertRect:v.bounds toView:lock.hero];CGFloat scale=lock.hero.bounds.size.width/440.0;
     if(scale<=0)return NO;CGFloat x=CGRectGetMinX(r)/scale,y=CGRectGetMidY(r)/scale;
-    return y>=34&&y<=124&&(lock.role==1?x>=0&&x<145:x>=250&&x<415);
+    return y>=34&&y<=124&&(lock.role==1?x>=0&&x<145:(lock.role==4?x>=30&&x<295:x>=250&&x<415));
 
 }
 static NSAttributedString *MCD58DarkAttributed(NSAttributedString *value){
@@ -389,7 +534,7 @@ static void MCD58Release(UIView *v){
     MCD58HeaderLock *s=objc_getAssociatedObject(v,&MCD58HeaderKey);if(!s)return;
     if(object_getClass(v)==s.scopedClass){
         object_setClass(v,s.originalClass);
-        if(s.role==3){UIImageView *icon=(UIImageView *)v;icon.image=s.nativeImage;icon.tintColor=s.nativeTint;}
+        if(s.role>=3){UIImageView *icon=(UIImageView *)v;icon.image=s.nativeImage;icon.tintColor=s.nativeTint;}
         else{UILabel *label=(UILabel *)v;
             if(s.nativeAttributed&&[s.nativeAttributed.string isEqual:label.text])label.attributedText=s.nativeAttributed;
             label.textColor=s.nativeColor;
@@ -476,7 +621,7 @@ static BOOL MCD58Lock(UIView *v,UIView *hero,UIViewController *root,NSInteger ro
         // A native direct ivar change or a color supplied while the view had
         // zero geometry can bypass a setter. Correct only a real mismatch.
         BOOL repair=NO;s.writing=YES;[CATransaction begin];[CATransaction setDisableActions:YES];
-        if(role==3){
+        if(role>=3){
             UIImageView *icon=(UIImageView *)v;UIImage *image=icon.image;
             if(MCD58CoinImageSafe(image)&&image.renderingMode!=UIImageRenderingModeAlwaysTemplate){s.nativeImage=image;icon.image=[image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];repair=YES;}
             if(![icon.tintColor isEqual:MCDSkinDarkText()]){s.nativeTint=icon.tintColor;icon.tintColor=MCDSkinDarkText();repair=YES;}
@@ -492,15 +637,15 @@ static BOOL MCD58Lock(UIView *v,UIView *hero,UIViewController *root,NSInteger ro
     Class base=object_getClass(v); NSString *name=NSStringFromClass(base);
     // Fail open for pre-existing dynamic/KVO subclasses.
     if([name hasPrefix:@"NSKVONotifying_"]||[name hasPrefix:@"MCD58Header_"])return NO;
-    if(base!=(role==3?UIImageView.class:UILabel.class)&&MCDExactAppClass(name,role==3?UIImageView.class:UILabel.class)!=base)return NO;
-    Class scoped=MCD58HeaderSubclass(base,role==3);if(!scoped)return NO;
+    if(base!=(role>=3?UIImageView.class:UILabel.class)&&MCDExactAppClass(name,role>=3?UIImageView.class:UILabel.class)!=base)return NO;
+    Class scoped=MCD58HeaderSubclass(base,role>=3);if(!scoped)return NO;
     s=[MCD58HeaderLock new];s.hero=hero;s.root=root;s.originalClass=base;s.scopedClass=scoped;s.role=role;s.writing=YES;
-    if(role==3){UIImageView *icon=(UIImageView *)v;s.nativeImage=icon.image;s.nativeTint=icon.tintColor;}
+    if(role>=3){UIImageView *icon=(UIImageView *)v;s.nativeImage=icon.image;s.nativeTint=icon.tintColor;}
     else {UILabel *label=(UILabel *)v;s.nativeColor=label.textColor;s.nativeAttributed=label.attributedText;}
     objc_setAssociatedObject(v,&MCD58HeaderKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     object_setClass(v,scoped);
     [CATransaction begin];[CATransaction setDisableActions:YES];
-    if(role==3){UIImageView *icon=(UIImageView *)v;icon.image=[s.nativeImage imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];icon.tintColor=MCDSkinDarkText();}
+    if(role>=3){UIImageView *icon=(UIImageView *)v;icon.image=[s.nativeImage imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];icon.tintColor=MCDSkinDarkText();}
     else {UILabel *label=(UILabel *)v;if(s.nativeAttributed.length)label.attributedText=MCD58DarkAttributed(s.nativeAttributed);label.textColor=MCDSkinDarkText();}
     [CATransaction commit];s.writing=NO;
     if(!MCD58HeaderViews)MCD58HeaderViews=[NSHashTable weakObjectsHashTable];[MCD58HeaderViews addObject:v];
@@ -515,7 +660,7 @@ static void MCDSkinHeaderLabels(UIView *v,UIWindow *w,CGRect hero,CGFloat scale,
             UILabel *label=(UILabel *)v;NSString *title=label.text?:@"";
             if(x>=5&&x<135&&f.size.width>=50*scale&&f.size.width<=270*scale&&([title hasSuffix:@"餐厅"]||[title isEqualToString:@"请选择餐厅"]))[restaurants addObject:label];
             if(x>=275&&x<410&&f.size.width>=8*scale&&f.size.width<=100*scale&&[title rangeOfString:@"^[0-9]+([.,][0-9]+)?$" options:NSRegularExpressionSearch].location!=NSNotFound)[points addObject:label];
-        }else if([v isKindOfClass:UIImageView.class]&&x>=260&&x<405&&f.size.width>=8*scale&&f.size.width<=28*scale&&f.size.height<=28*scale&&MCD58CoinImageSafe(((UIImageView *)v).image))
+        }else if([v isKindOfClass:UIImageView.class]&&x>=30&&x<405&&f.size.width>=8*scale&&f.size.width<=28*scale&&f.size.height<=28*scale&&MCD58CoinImageSafe(((UIImageView *)v).image))
             [icons addObject:v];
     }
     for(UIView *child in v.subviews)MCDSkinHeaderLabels(child,w,hero,scale,restaurants,points,icons,depth+1,budget);
@@ -529,6 +674,13 @@ static UIImageView *MCD58Coin(NSArray<UIImageView *> *icons,UILabel *points,UIWi
     }
     return matches.count==1?matches.firstObject:nil;
 }
+static UIImageView *MCD59RestaurantArrow(NSArray<UIImageView *> *icons,UILabel *restaurant,UIWindow *w,CGFloat scale){
+    if(!restaurant)return nil;CGRect p=MCDRect(restaurant,w);NSMutableArray *matches=[NSMutableArray array];
+    for(UIImageView *v in icons){CGRect f=MCDRect(v,w);CGFloat gap=(CGRectGetMinX(f)-CGRectGetMaxX(p))/scale;
+        if(gap>=-2&&gap<=18&&fabs(CGRectGetMidY(f)-CGRectGetMidY(p))<=6*scale&&
+           CGRectGetMinX(f)<CGRectGetWidth(w.bounds)*0.67)[matches addObject:v];}
+    return matches.count==1?matches.firstObject:nil;
+}
 static void MCDSkinApplyContrast(UIWindow *w,UIViewController *root){
     if(!w||!root||!MCDSkinContrastEnabled()||!MCDSkinHeaderCoverValid()||
        MCDMenuPending||MCDSettings.presentingViewController||MCDTop(w.rootViewController)!=root||
@@ -539,16 +691,18 @@ static void MCDSkinApplyContrast(UIWindow *w,UIViewController *root){
     MCDSkinHeaderLabels(hero,w,frame,scale,restaurants,points,icons,0,&budget);if(!budget)return;
     UILabel *restaurant=restaurants.count==1?restaurants.firstObject:nil,*point=points.count==1?points.firstObject:nil;
     UIImageView *coin=MCD58Coin(icons,point,w,scale);
+    UIImageView *arrow=MCD59RestaurantArrow(icons,restaurant,w,scale);
     // Keep an owned control across temporary nil candidates. Only replace on a
     // positively identified different object or actual ownership change.
-    NSArray *targets=@[restaurant?:NSNull.null,point?:NSNull.null,coin?:NSNull.null];
+    NSArray *targets=@[restaurant?:NSNull.null,point?:NSNull.null,coin?:NSNull.null,arrow?:NSNull.null];
     for(UIView *old in MCD58HeaderViews.allObjects){MCD58HeaderLock *s=objc_getAssociatedObject(old,&MCD58HeaderKey);
-        id candidate=(s.role>=1&&s.role<=3)?targets[s.role-1]:NSNull.null;
+        id candidate=(s.role>=1&&s.role<=4)?targets[s.role-1]:NSNull.null;
         if(!MCD58HeaderOwned(old,s)||(candidate!=NSNull.null&&candidate!=old))MCD58Release(old);
     }
-    NSUInteger locked=0;for(NSUInteger i=0;i<3;i++)if(targets[i]!=NSNull.null&&MCD58Lock(targets[i],hero,root,i+1))locked|=1U<<i;
+    NSUInteger locked=0;for(NSUInteger i=0;i<4;i++)if(targets[i]!=NSNull.null&&MCD58Lock(targets[i],hero,root,i+1))locked|=1U<<i;
     MCDLogRecord(@"skin_header_contrast",hero,restaurants.count,points.count,locked,YES);
     MCDLogRecord(@"skin_coin_match",point,icons.count,coin!=nil,(locked&4)!=0,YES);
+    MCDLogRecord(@"skin_arrow_match",restaurant,icons.count,arrow!=nil,(locked&8)!=0,YES);
     if(MCDSkinContrastRoot!=root){
         MCDSkinContrastRoot=root;
         static BOOL installed=NO;Class cls=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class);
@@ -571,8 +725,9 @@ static void MCDSkinApplyContrast(UIWindow *w,UIViewController *root){
     }
 }
 static void MCDRestoreSkinHeader(void){
+    [MCDSkinCardShadowLayer removeFromSuperlayer];MCDSkinCardShadowLayer=nil;
     MCDSkinRestoreContrast();
-    [MCDSkinHeaderCover removeFromSuperview];MCDSkinHeaderCover=nil;MCDClassicArtView=nil;MCDClassicNativeArt=nil;MCDClassicCheckedArt=nil;
+    [MCDSkinHeaderCover removeFromSuperview];MCDSkinHeaderCover=nil;MCDClassicArtView=nil;MCDClassicYellowSurface=nil;MCDClassicCurveMask=nil;[MCDClassicShadowLayer removeFromSuperlayer];MCDClassicShadowLayer=nil;MCDClassicNativeArt=nil;MCDClassicCheckedArt=nil;
     if(MCDSkinHeader&&MCDSkinFrameEqual(MCDSkinHeader.frame,MCDSkinAppliedHeaderFrame))
         MCDSkinHeader.frame=MCDSkinOriginalHeaderFrame;
     MCDSkinHeader=nil;
@@ -798,6 +953,32 @@ static BOOL MCDSkinDressPair(NSArray *targets,UIWindow *w){
     MCDSkinPairLayer=next;MCDLogRecord(@"skin_pair_installed",host,0,0,0,NO);MCDSkinPairHost=host;MCDSkinPairStamp=stamp;MCDSkinPairLeft=left;MCDSkinPairRight=right;MCDSkinPairLeftFrame=a;MCDSkinPairRightFrame=b;
     [CATransaction commit];return YES;
 }
+// Shadow is a separate noninteractive layer below the verified card host.
+ // Keep the actual card raster clipped and unchanged; do not alter native
+ // clipping settings, hit areas, frames, or any business controls.
+static void MCDSkinApplyCardShadow(void){
+    UIView *hero=MCDSkinHeader.superview,*host=MCDSkinPairHost;
+    if(!MCDClassicHeaderEnabled||!MCDSkinEnabled||!hero||!host||MCDSkinPairLayer.superlayer!=host.layer||!MCDInside(host,hero)){
+        [MCDSkinCardShadowLayer removeFromSuperlayer];MCDSkinCardShadowLayer=nil;return;
+    }
+    UIView *branch=host;while(branch.superview&&branch.superview!=hero)branch=branch.superview;
+    if(branch.superview!=hero||branch==MCDSkinHeader)return;
+    CGRect frame=[host convertRect:MCDSkinPairLayer.frame toView:hero];
+    if(CGRectIsEmpty(frame)||CGRectGetWidth(frame)<CGRectGetWidth(hero.bounds)*.85||CGRectGetWidth(frame)>CGRectGetWidth(hero.bounds))return;
+    CGFloat k=CGRectGetWidth(frame)/410.0;
+    if(MCDSkinCardShadowLayer.superlayer!=hero.layer){
+        [MCDSkinCardShadowLayer removeFromSuperlayer];MCDSkinCardShadowLayer=[CALayer layer];
+        MCDSkinCardShadowLayer.backgroundColor=UIColor.whiteColor.CGColor;MCDSkinCardShadowLayer.zPosition=branch.layer.zPosition;MCDSkinCardShadowLayer.shadowColor=UIColor.blackColor.CGColor;
+        MCDSkinCardShadowLayer.shadowOpacity=.14;MCDSkinCardShadowLayer.shadowRadius=7*k;MCDSkinCardShadowLayer.shadowOffset=CGSizeMake(0,3*k);
+        [hero.layer insertSublayer:MCDSkinCardShadowLayer below:branch.layer];
+    }
+    if(!CGRectEqualToRect(MCDSkinCardShadowLayer.frame,frame)||!MCDSkinCardShadowLayer.shadowPath){
+        [CATransaction begin];[CATransaction setDisableActions:YES];MCDSkinCardShadowLayer.frame=frame;
+        MCDSkinCardShadowLayer.cornerRadius=14*k;
+        MCDSkinCardShadowLayer.shadowPath=[UIBezierPath bezierPathWithRoundedRect:MCDSkinCardShadowLayer.bounds cornerRadius:14*k].CGPath;
+        [CATransaction commit];
+    }
+}
 static BOOL MCDClassicHeaderIdentity(UIViewController *root){
     return MCDClassicHeaderEnabled&&root&&MCDSkinHeader&&MCDInside(MCDSkinHeader,root.viewIfLoaded)&&MCDSkinHeaderCover.superview==MCDSkinHeader;
 }
@@ -809,7 +990,7 @@ static void MCDApplyClassicHeaderOnly(UIWindow *w,UIViewController *top){
     MCDLoadSkin();if(MCDSkinImages.count!=3)return;
     UIImageView *background=targets[2];
     if(MCDSkinHeader!=background){MCDRestoreSkinHeader();MCDSkinHeader=background;MCDSkinOriginalHeaderFrame=background.frame;}
-    CGRect f=background.frame;CGFloat height=CGRectGetWidth(background.superview.bounds)*196.0/440.0;
+    CGRect f=background.frame;CGFloat height=CGRectGetWidth(background.superview.bounds)*250.0/440.0;
     if(fabs(f.size.height-height)>1){if(!MCDSkinFrameEqual(f,MCDSkinAppliedHeaderFrame))MCDSkinOriginalHeaderFrame=f;f.size.height=height;background.frame=f;}
     MCDSkinAppliedHeaderFrame=f;
     MCDSkinEnsureHeaderCover(background);MCDSkinApplyContrast(w,top);
@@ -846,7 +1027,7 @@ static void MCDApplySkin(UIWindow *w,UIViewController *top){
     if(MCDSkinHeader!=background){MCDRestoreSkinHeader();MCDSkinHeader=background;MCDSkinOriginalHeaderFrame=background.frame;}
     MCDSkinEnsureHeaderCover(background);
     CGRect f=background.frame;
-    CGFloat expected=CGRectGetWidth(background.superview.bounds)*(MCDClassicHeaderEnabled?196.0:168.0)/440.0;
+    CGFloat expected=CGRectGetWidth(background.superview.bounds)*(MCDClassicHeaderEnabled?250.0:168.0)/440.0;
     // Shrink only the decorative image view, never the parent/ordering cards.
     if(fabs(f.size.height-expected)>1){
         if(!MCDSkinFrameEqual(f,MCDSkinAppliedHeaderFrame))MCDSkinOriginalHeaderFrame=f;
@@ -865,7 +1046,7 @@ static void MCDApplySkin(UIWindow *w,UIViewController *top){
             v.image=image==NSNull.null?nil:image;
         }
     }
-    MCDSkinApplyContrast(w,top);
+    MCDSkinApplyCardShadow();MCDSkinApplyContrast(w,top);MCDHomeEmblemApply(w,top);
     MCDColdMark(&MCDColdSkin);
     MCDSkinFinding=MCDSkinUseWholeArt?@"默认皮肤已应用 · 整张无缝画布":@"默认皮肤已应用 · 无中线双卡";
 }

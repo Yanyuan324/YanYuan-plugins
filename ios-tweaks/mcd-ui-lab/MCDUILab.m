@@ -2206,6 +2206,7 @@ static UITabBarController *MCDEntryContext(UIWindow *w, UIViewController *top) {
        CGRectGetHeight(r)<47 || CGRectGetHeight(r)>110)return nil;
     return tabs;
 }
+static BOOL MCDParkRetainedChild(UIWindow *w);
 #include "MCDStandalone.inc"
 // Match the unique visible "我的" icon to its actual native hit control.
 // No dependency on the middle slots, equal spacing, glass background, or
@@ -2822,7 +2823,9 @@ static void MCDObservationMaybeStart(UIWindow *w,UIViewController *root){
     // tick is the external stable stage.
     if(!MCDRootLayoutBusy)MCDObservationTick(page,generation,link);
 }
+static __weak UINavigationController *MCDParkedNavigation;
 static void MCDClearRetainedRootEffects(void){
+    MCDParkedNavigation=nil;
     MCDMineShieldReset();
     if(MCDRetainedTabRoots)MCDLogRecord(@"root_effects_clear",MCDRetainedTabRoots,MCDMarketingApplied,WideCards!=nil,MCDSkinPairLayer!=nil,NO);
     MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_IDENTITY);
@@ -2842,6 +2845,51 @@ static BOOL MCDRetainedTransitionIdentity(UIWindow *w){
        MCDFirstTabRoot(MCDRetainedMineContainer)!=MCDRetainedMineRoot)return NO;
     UIViewController *expected=selected==0?MCDRetainedHomeRoot:MCDRetainedMineRoot;
     return expected&&MCDTop(w.rootViewController)==expected&&!MCDSensitiveController(expected);
+}
+// A selected endpoint's original UINavigationController can temporarily
+// display a pushed business controller. Keep root-owned UI state dormant;
+// require exact tab/container/root identities and a real navigation stack.
+static UINavigationController *MCDRetainedChildNavigation(UIWindow *w){
+    UITabBarController *tabs=MCDRetainedTabRoots;
+    if(!w||(!w.isKeyWindow&&!MCDKeyboard)||!tabs||tabs.viewIfLoaded.window!=w||MCDArmed||MCDMenuPending||
+       MCDSettings.presentingViewController||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return nil;
+    NSUInteger n=tabs.viewControllers.count,i=tabs.selectedIndex;
+    if((n!=4&&n!=5)||(i!=0&&i!=n-1)||tabs.viewControllers.firstObject!=MCDRetainedHomeContainer||
+       tabs.viewControllers.lastObject!=MCDRetainedMineContainer||MCDFirstTabRoot(MCDRetainedHomeContainer)!=MCDRetainedHomeRoot||
+       MCDFirstTabRoot(MCDRetainedMineContainer)!=MCDRetainedMineRoot)return nil;
+    UIViewController *root=i==0?MCDRetainedHomeRoot:MCDRetainedMineRoot;
+    UIViewController *container=i==0?MCDRetainedHomeContainer:MCDRetainedMineContainer;
+    if(!root||MCDSensitiveController(root)||tabs.selectedViewController!=container||
+       ![container isKindOfClass:UINavigationController.class])return nil;
+    UINavigationController *nav=(UINavigationController *)container;
+    NSArray<UIViewController *> *stack=nav.viewControllers;UIViewController *child=nav.topViewController;
+    if(stack.count<2||stack.firstObject!=root||stack.lastObject!=child||child==root||
+       child.navigationController!=nav||root.navigationController!=nav||nav.presentedViewController||tabs.presentedViewController)return nil;
+    UIViewController *visible=MCDTop(w.rootViewController);
+    if(visible!=child&&!(visible==root&&nav.transitionCoordinator))return nil;
+    if(child.presentedViewController)return nil;
+    return nav;
+}
+static BOOL MCDParkRetainedChild(UIWindow *w){
+    UINavigationController *nav=MCDRetainedChildNavigation(w);if(!nav)return NO;
+    if(MCDKeyboard&&MCDParkedNavigation==nav)return YES;
+    BOOL hides=NO;for(NSUInteger i=1;i<nav.viewControllers.count;i++)if(nav.viewControllers[i].hidesBottomBarWhenPushed){hides=YES;break;}
+    if(MCDParkedNavigation!=nav){
+        MCDParkedNavigation=nav;MCDGuardStop();MCDMineShieldDrop(2);MCDHomeEmblemPause();
+        MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_LEAVE);
+        MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_LEAVE);
+        MCDDetachMine();MCDRemoveRecovery();
+        MCDLogRecord(@"root_hold_child",nav,nav.viewControllers.count,hides,0,NO);
+    }
+    // Preserve only if the child is natively supposed to hide its bar;
+    // otherwise restore the bar as before, without restoring either root.
+    if(!hides||!MCDStandaloneParkForChild(MCDRetainedTabRoots)){
+        if(MCDStandalonePanel)MCDRestoreStandalone();
+        if(MCDPreviewRow&&!hides)MCDRestoreTabs();
+    }
+    MCDModuleContextFinding=@"下级页面：保留原根页界面，暂停更新";
+    return YES;
 }
 static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
     UITabBarController *tabs=MCDSafeEndpointRoot(w,top);
@@ -2863,6 +2911,7 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
         else MCDLogRecord(@"root_adopt_early",top,0,0,0,NO);
         MCDRetainedTabRoots=tabs;MCDRetainedHomeRoot=home;MCDRetainedMineRoot=mine;MCDRetainedHomeContainer=homeContainer;MCDRetainedMineContainer=mineContainer;
     }
+    if(MCDParkedNavigation){MCDLogRecord(@"root_return_child",top,1,0,0,NO);MCDParkedNavigation=nil;}
     // If app recycles the actual resources elsewhere, undo only our own
     // changes immediately. Do not keep a stale target across another page.
     if(MCDShortcutsContent&&!MCDInside(MCDShortcutsContent,home.viewIfLoaded))MCDRestoreShortcuts();
@@ -3095,6 +3144,25 @@ static void MCDPreDisplayRoot(UIViewController *root){
         }
     }
 }
+static NSMutableSet<NSString *> *MCD59RootLifeHooks;
+static void MCD59ObserveChildLife(Class cls,SEL sel,BOOL disappearing){
+    Method method=class_getInstanceMethod(cls,sel);if(!method||method_getNumberOfArguments(method)!=3)return;
+    NSString *key=[NSString stringWithFormat:@"%@:%@",NSStringFromClass(cls),NSStringFromSelector(sel)];
+    if(!MCD59RootLifeHooks)MCD59RootLifeHooks=[NSMutableSet set];if([MCD59RootLifeHooks containsObject:key])return;
+    void(*original)(id,SEL,BOOL)=(void(*)(id,SEL,BOOL))method_getImplementation(method);if(!original)return;
+    IMP hook=imp_implementationWithBlock(^(UIViewController *root,BOOL animated){
+        original(root,sel,animated);
+        if(root!=MCDRetainedHomeRoot&&root!=MCDRetainedMineRoot)return;
+        if(disappearing){MCDParkRetainedChild(MCDActiveWindow());}
+        else if(MCDParkedNavigation||MCDStandaloneParkedChild){
+            MCDStandalonePrepareParkedReturn(root);MCDPreDisplayRoot(root);MCDMarkEndpointDirty(root);
+            // Run full structural checks only once the actual presenter is ready.
+            dispatch_async(dispatch_get_main_queue(),^{MCDRefreshBinding();});
+        }
+    });
+    if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(method)))method_setImplementation(class_getInstanceMethod(cls,sel),hook);
+    [MCD59RootLifeHooks addObject:key];
+}
 static void MCDObserveRootAppearance(Class cls){
     SEL sel=@selector(viewWillAppear:);Method method=class_getInstanceMethod(cls,sel);
     if(!method||method_getNumberOfArguments(method)!=3)return;
@@ -3109,7 +3177,7 @@ static void MCDObserveRootAppearance(Class cls){
             original(controller,sel,animated);return;
         }
         MCDRootLayoutBusy=YES;
-        @try{original(controller,sel,animated);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);}
+        @try{original(controller,sel,animated);MCDStandalonePrepareParkedReturn(controller);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);}
         @finally{MCDRootLayoutBusy=NO;}
     });
     if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(method)))method_setImplementation(method,hook);
@@ -3120,7 +3188,7 @@ static void MCDObserveRootLayout(UIViewController *root){
     const char *image=class_getImageName(cls);
     NSString *appPrefix=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
     if(!image||![[NSString stringWithUTF8String:image] hasPrefix:appPrefix])return;
-    MCDObserveRootAppearance(cls);
+    MCDObserveRootAppearance(cls);MCD59ObserveChildLife(cls,@selector(viewWillDisappear:),YES);MCD59ObserveChildLife(cls,@selector(viewDidAppear:),NO);
     SEL sel=@selector(viewDidLayoutSubviews);
     Method method=class_getInstanceMethod(cls,sel);
     if(!method||method_getNumberOfArguments(method)!=2)return;
@@ -3233,6 +3301,7 @@ static void MCDRefreshBinding(void) {
     // Do not detach a live recognizer or move its view during a recognized long press.
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
+    if(MCDParkRetainedChild(w))return;
     if(top)MCDStandaloneResumeAttempts();
     MCDStandaloneFlushPending(w,top);
     if(!MCDStandaloneEnabled)MCDRestoreStandalone();
@@ -3302,7 +3371,7 @@ static void MCDRefreshBinding(void) {
         // A verified Home-to-Mine switch must not remove the retained
         // home skin. Real root replacement/unsafe pages still restore.
         if((retained||MCDRetainedTransitionIdentity(w))&&top==MCDRetainedMineRoot&&(MCDSkinCanvasIdentity(MCDRetainedHomeRoot)||MCDClassicHeaderIdentity(MCDRetainedHomeRoot))){
-            MCDLogRecord(@"skin_hold_offscreen",MCDSkinPairHost,MCDSkinPairLayer.superlayer!=nil,MCDSkinCanRetainRoot(MCDRetainedHomeRoot),0,YES);
+            MCDHomeEmblemPause();MCDLogRecord(@"skin_hold_offscreen",MCDSkinPairHost,MCDSkinPairLayer.superlayer!=nil,MCDSkinCanRetainRoot(MCDRetainedHomeRoot),0,YES);
         }else MCDApplySkin(w,top);
         if(MCDTabs(top).selectedIndex==0){
             MCDHomeStatus=[NSString stringWithFormat:@"快捷入口：%@；营销区：%@；黄色点餐条：%@",
@@ -3376,7 +3445,7 @@ __attribute__((constructor)) static void MCDStart(void) {
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDLogRecord(@"resign",nil,0,0,0,NO);MCDColdCoverDrop(3);MCDMineShieldReset();MCDFrameProbeStop();MCDFrameProbeRoot=nil;MCDBindTurns=0; MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_BACKGROUND); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_BACKGROUND); MCDStandaloneSuspendAttempts(); ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); MCDDirtyMask=0; [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
                     if(MCDMyDelegate.table){if(!MCDPendingHeightTables)MCDPendingHeightTables=[NSHashTable weakObjectsHashTable];[MCDPendingHeightTables addObject:MCDMyDelegate.table];}
-                    MCDDetachMine(); MCDPanel.hidden=YES;MCDLogFlushAsync(); }];
+                    MCDDetachMine(); MCDPanel.hidden=YES;MCDHomeEmblemPause();MCDLogFlushAsync(); }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_MODAL); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_MODAL); MCDStandaloneSuspendAttempts(); MCDRefreshBinding(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue

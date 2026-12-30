@@ -7,7 +7,7 @@ static void MCDSavePreferences(void){
       @"wideStyle":@(WideStyle),@"homeShortcuts":@(MCDShortcutsEnabled),@"homeMarketing":@(MCDMarketingEnabled),@"homeYellow":@(MCDYellowEnabled),
       @"adSplash":@(MCDAdEnabled(MCD_AD_SPLASH)),@"adPopup":@(MCDAdEnabled(MCD_AD_POPUP)),@"adHot":@(MCDAdEnabled(MCD_AD_HOT)),
       @"tabsHide":@(MCDTwoTabEnabled),@"standaloneGlass":@(MCDStandaloneEnabled),
-      @"skin":@(MCDSkinEnabled),@"classicHeader":@(MCDClassicHeaderEnabled),@"skinPending":@(MCDSkinCapturePending),@"my":my
+      @"skin":@(MCDSkinEnabled),@"classicHeader":@(MCDClassicHeaderEnabled),@"homeEmblem":@(MCDHomeEmblemEnabled),@"skinPending":@(MCDSkinCapturePending),@"my":my
     } forKey:MCDPreferenceKey];
 }
 static BOOL MCDPreferenceFlag(NSDictionary *d,NSString *key){id v=d[key];return [v isKindOfClass:NSNumber.class]&&[v boolValue];}
@@ -19,7 +19,7 @@ static void MCDLoadPreferences(void){
     if([style isKindOfClass:NSNumber.class]&&[@[@0,@1,@2] containsObject:style])WideStyle=[style integerValue];
     MCDShortcutsEnabled=MCDPreferenceFlag(d,@"homeShortcuts");MCDMarketingEnabled=MCDPreferenceFlag(d,@"homeMarketing");MCDYellowEnabled=MCDPreferenceFlag(d,@"homeYellow");
     MCDTwoTabEnabled=MCDPreferenceFlag(d,@"tabsHide");MCDStandaloneEnabled=MCDPreferenceFlag(d,@"standaloneGlass");
-    MCDSkinEnabled=MCDPreferenceFlag(d,@"skin");MCDClassicHeaderEnabled=MCDPreferenceFlag(d,@"classicHeader");MCDSkinCapturePending=MCDPreferenceFlag(d,@"skinPending");
+    MCDSkinEnabled=MCDPreferenceFlag(d,@"skin");MCDClassicHeaderEnabled=MCDPreferenceFlag(d,@"classicHeader");MCDHomeEmblemEnabled=d[@"homeEmblem"]?MCDPreferenceFlag(d,@"homeEmblem"):MCDSkinEnabled;MCDSkinCapturePending=MCDPreferenceFlag(d,@"skinPending");
     if(MCDSkinCapturePending){MCDSkinCaptureReady=YES;MCDSkinFinding=@"等待默认319/168点背景结构";}
     else MCDLoadSkin();
     MCDMyEnabled=[NSMutableIndexSet indexSet];id list=d[@"my"];
@@ -34,7 +34,7 @@ static void MCDSuspendAll(void){
 static void MCDResetAll(void){
     WideStyle=1;
     atomic_store(&MCDAdFlags,0);MCDMarketingEnabled=NO;MCDYellowEnabled=NO;MCDShortcutsEnabled=NO;MCDTwoTabEnabled=NO;
-    MCDStandaloneEnabled=NO;MCDStandaloneFailed=NO;MCDStandalonePreflightFailures=0;MCDStandaloneFinding=@"未开启";MCDSkinEnabled=NO;MCDClassicHeaderEnabled=NO;MCDSkinCapturePending=NO;
+    MCDStandaloneEnabled=NO;MCDStandaloneFailed=NO;MCDStandalonePreflightFailures=0;MCDStandaloneFinding=@"未开启";MCDSkinEnabled=NO;MCDClassicHeaderEnabled=NO;MCDHomeEmblemEnabled=NO;MCDSkinCapturePending=NO;
     [MCDMyEnabled removeAllIndexes];MCDLogSetEnabled(NO);MCDSuspendAll();MCDSavePreferences();MCDLastFinding=@"已还原";MCDTabFinding=@"未开启";MCDHomeStatus=@"已全部还原";
 }
 @interface MCDLab14Settings : UITableViewController <UIDocumentPickerDelegate>
@@ -52,7 +52,7 @@ static void MCDResetAll(void){
 // Stable setting IDs keep every persisted switch independent of row order.
 - (NSArray<NSNumber *> *)rowsInSection:(NSInteger)section{
     switch(section){
-        case 0:return @[@8,@10,@1,@2,@3]; // homepage
+        case 0:return @[@8,@10,@11,@1,@2,@3]; // homepage
         case 1:return @[@9,@4]; // navigation
         case 2:return @[@117,@100,@200,@101,@102,@103]; // My cards
         case 3:return self.servicesExpanded?@[@208,@104,@105,@106,@107,@108,@109,@110,@111,@112,@113,@114,@115,@116]:@[@208];
@@ -70,12 +70,12 @@ static void MCDResetAll(void){
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section{
     switch(section){
-        case 0:return [NSString stringWithFormat:@"默认离线点餐皮肤和经典黄色顶栏可独立开关，不影响点餐。%@",MCDSkinCapturePending?MCDSkinFinding:@""];
+        case 0:return [NSString stringWithFormat:@"默认离线点餐皮肤、经典黄顶栏与暗金图案可独立开关。图案仅在精简后留白处显示。%@",MCDSkinCapturePending?MCDSkinFinding:@""];
         case 1:return @"可在原生底栏与液态玻璃底栏间切换；长按「我的」打开插件设置。";
         case 2:return @"隐藏奖品和钱包、保留徽章时，徽章自动铺满整行。";
         case 3:return @"开启开关隐藏对应入口，不会删除数据。";
         case 4:return @"开屏与首页弹窗过滤在新请求生效；热门活动可能包含优惠入口。";
-        case 5:return @"麦当劳 UI 实验 58 · 独立经典黄顶栏与文字图标锁定";
+        case 5:return @"麦当劳 UI 实验 59 · 弧形顶栏与下级页面返回保护";
         default:return nil;
     }
 }
@@ -95,6 +95,7 @@ static void MCDResetAll(void){
     else if(tag==9){MCDStandaloneEnabled=on;MCDStandaloneFailed=NO;MCDStandalonePreflightFailures=0;MCDStandaloneFinding=on?@"等待主页验证":@"未开启";if(!on)MCDRestoreStandalone();[self.tableView reloadData];}
     else if(tag==8){MCDSkinEnabled=on;if(!on){MCDSkinCapturePending=NO;MCDRestoreSkin();}}
     else if(tag==10){MCDClassicHeaderEnabled=on;MCDRestoreSkin();}
+    else if(tag==11){MCDHomeEmblemEnabled=on;if(!on)MCDHomeEmblemRemove();}
     else if(tag==209){MCDLogSetEnabled(on);}
     else if(tag>=20&&tag<=22){MCDAdSet((MCDAdKind)(1U<<(tag-20)),on);if(on)MCDAdInstall();}
     else if(tag>=100&&tag<=117){
@@ -148,6 +149,7 @@ static void MCDResetAll(void){
             case 4:title=@"仅保留「首页」和「我的」";on=MCDTwoTabEnabled;break;
             case 8:title=@"使用默认离线皮肤";on=MCDSkinEnabled;break;
             case 10:title=@"经典黄色顶栏";on=MCDClassicHeaderEnabled;break;
+            case 11:title=@"暗金流光图案";on=MCDHomeEmblemEnabled;break;
             case 9:title=@"液态玻璃底栏";on=MCDStandaloneEnabled;break;
             case 20:title=@"去除开屏广告";on=MCDAdEnabled(MCD_AD_SPLASH);break;
             case 21:title=@"去除首页弹窗";on=MCDAdEnabled(MCD_AD_POPUP);break;
