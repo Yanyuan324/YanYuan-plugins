@@ -16,6 +16,9 @@ private final class MCDNativeTabState: ObservableObject {
     @Published var selection: Int
     @Published private(set) var draggingX: CGFloat?
     @Published private(set) var dragStretch: CGFloat = 1
+    // The compact selection lens briefly lifts only after the original
+    // controller confirms a real selected-index change. No optimistic nav.
+    @Published private(set) var compactLensLifted = false
     @Published private(set) var animatedIndex: Int?
     @Published private(set) var animationStart = Date.distantPast
     private var animationEpoch = 0
@@ -104,6 +107,15 @@ private final class MCDNativeTabState: ObservableObject {
         let epoch = animationEpoch
         animatedIndex = index
         animationStart = Date()
+        if items.count == 2 {
+            compactLensLifted = true
+            // Rapid consecutive selections keep a single lens alive.
+            // A stale timer cannot collapse a later selection's lens.
+            DispatchQueue.main.asyncAfter(deadline: .now()+0.24) { [weak self] in
+                guard let self, self.animationEpoch == epoch else { return }
+                self.compactLensLifted = false
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now()+0.68) { [weak self] in
             guard let self, self.animationEpoch == epoch else { return }
             self.animatedIndex = nil
@@ -236,6 +248,8 @@ private struct MCDGlassTabsView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private func label(_ item: MCDNativeTabState.Item) -> some View {
         let selected = model.selection == item.id
+        let compact = model.items.count == 2
+        let lifted = compact && selected && model.compactLensLifted && !reduceMotion
         return VStack(spacing: 2) {
             TimelineView(.animation(minimumInterval: 1/60, paused: reduceMotion || model.animatedIndex != item.id)) { timeline in
                 let phase = model.animatedIndex == item.id ? min(1, max(0,timeline.date.timeIntervalSince(model.animationStart)/0.62)) : 2
@@ -245,9 +259,14 @@ private struct MCDGlassTabsView: View {
             .frame(width: 32, height: 32)
             Text(item.title)
                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .foregroundStyle(compact
+                    ? (selected ? Color(red:0.66,green:0.37,blue:0.02) : Color.primary)
+                    : (selected ? Color.primary : Color.secondary))
                 .lineLimit(1).minimumScaleFactor(0.75)
         }
+        // Scale artwork, not the verified hit rectangle.
+        .scaleEffect(lifted ? 1.055 : 1)
+        .animation(reduceMotion ? nil : .spring(response:0.28,dampingFraction:0.85), value:lifted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
     }
@@ -279,27 +298,57 @@ private struct MCDGlassTabsView: View {
     }
     var body: some View {
         GeometryReader { proxy in
-            let width = max(0, proxy.size.width - 24)
+            let compact = model.items.count == 2
+            let available = max(0, proxy.size.width - 24)
+            // Reference: small centered capsule, about 3.15 times its
+            // height. Full four/five-tab mode retains its former width.
+            let width = compact ? min(available, 202) : available
             let height: CGFloat = 64
             let slotWidth = max(0, (width - 8) / CGFloat(model.items.count))
             let selectedSlot = model.items.firstIndex(where: { $0.id == model.selection }) ?? 0
             let activeDrag = model.draggingX != nil
+            let lift = compact && !reduceMotion && (model.compactLensLifted || activeDrag)
             let selectedCenter = 4 + slotWidth * (CGFloat(selectedSlot)+0.5)
             let localDrag = (model.draggingX ?? 0) - (proxy.size.width-width)/2
             let center = activeDrag ? max(4+slotWidth/2,min(width-4-slotWidth/2,localDrag)) : selectedCenter
-            let pillWidth = max(0,min(width-12,(slotWidth-4)*(activeDrag && !reduceMotion ? model.dragStretch : 1)))
-            let pillX = max(5,min(width-pillWidth-5,center-pillWidth/2))
-            ZStack(alignment: .leading) {
-                // One material for the entire navigation surface; a single
-                // moving selection indicator, not a second layer of glass.
-                Capsule()
-                    .fill(Color.primary.opacity(reduceTransparency ? 0.17 : 0.09))
-                    .frame(width: pillWidth, height: height - 10)
-                    .offset(x: pillX)
-                    .animation(reduceMotion || activeDrag ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: model.selection)
-                    .animation(reduceMotion || activeDrag ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: activeDrag)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            let idlePill = max(0,slotWidth-(compact ? 2 : 4))
+            // Compact lens expands from its center with slight elastic
+            // overshoot. Its geometry never alters the actual tab buttons.
+            let stretch: CGFloat = lift ? max(1.13,activeDrag ? model.dragStretch : 1) :
+                (activeDrag && !reduceMotion ? model.dragStretch : 1)
+            let overhang: CGFloat = lift ? 8 : 0
+            let pillWidth = max(0,min(width-12+2*overhang,idlePill*stretch))
+            let pillHeight = height-(compact ? 8 : 10)+(lift ? 12 : 0)
+            let edge: CGFloat = lift ? -overhang : (compact ? 4 : 5)
+            let pillX = max(edge,min(width-pillWidth-edge,center-pillWidth/2))
+            let surface = ZStack(alignment: .leading) {
+                if compact {
+                    // Background is one native glass surface; the selection
+                    // lens is rendered above it and below the original icons.
+                    Color.clear
+                        .frame(width:width,height:height)
+                        .glassEffect(.regular, in:Capsule())
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                ZStack {
+                    Capsule()
+                        .fill(Color.primary.opacity(reduceTransparency ? 0.17 : (lift ? 0.035 : 0.09)))
+                    if compact && !reduceTransparency {
+                        // A genuine system glass material during movement,
+                        // not a screenshot, fake blur or second tab bar.
+                        Color.clear
+                            .glassEffect(.regular, in:Capsule())
+                            .opacity(lift ? 1 : 0)
+                    }
+                }
+                .frame(width:pillWidth,height:pillHeight)
+                .offset(x:pillX)
+                .animation(reduceMotion || activeDrag ? nil : .spring(response:0.32,dampingFraction:0.86), value:model.selection)
+                .animation(reduceMotion || activeDrag ? nil : .spring(response:0.32,dampingFraction:0.82), value:activeDrag)
+                .animation(reduceMotion || activeDrag ? nil : .spring(response:0.30,dampingFraction:0.82), value:lift)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
                 HStack(spacing: 0) {
                     ForEach(model.items) { item in
                         glassButton(item)
@@ -314,7 +363,13 @@ private struct MCDGlassTabsView: View {
                 }
                 .padding(4)
             }
-            .glassEffect(.regular.interactive(true), in: Capsule())
+            Group {
+                if compact {
+                    surface
+                } else {
+                    surface.glassEffect(.regular.interactive(true), in: Capsule())
+                }
+            }
             .frame(width: width, height: height)
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }

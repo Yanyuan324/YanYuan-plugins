@@ -1300,11 +1300,16 @@ static void MCDApplyMyBottomFill(UITableView *table){
     MCDRefreshMyBottomFillGeometry(table);
 }
 static void MCDRestoreMineTableObservation(void);
+static BOOL MCDMineRebinding=NO;
+static NSUInteger MCDMineRebindGeneration=0;
 static void MCDRestoreMy(void) {
     MCDStopMyCollapse(); WideRestore(); MCDRestoreMyPair();MCDRestoreMyBottomFill();
     MCDRestoreMineTableObservation();
     for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) MCDVisualRestore(v);
     [MCDMyHidden removeAllObjects];
+    // Full restoration (including a root replacement or settings reset)
+    // invalidates an older deferred owner cleanup.
+    ++MCDMineRebindGeneration;MCDMineRebinding=NO;
 }
 static void MCDMyTables(UIView *v,UIWindow *w,NSMutableArray<UITableView *> *out,NSUInteger depth,NSUInteger *budget) {
     if (!v || depth>20 || !*budget || !MCDLive(v,w) || MCDSkipText(v)) return;
@@ -1312,6 +1317,33 @@ static void MCDMyTables(UIView *v,UIWindow *w,NSMutableArray<UITableView *> *out
     if ([v isKindOfClass:UITableView.class]) { [out addObject:(UITableView *)v]; return; }
     for (UIView *child in v.subviews) MCDMyTables(child,w,out,depth+1,budget);
 }
+// V63: The supplied 7.0.480 IPA exposes these exact typed ivars in
+// Objective-C metadata. Read-only direct ownership avoids repeatedly
+// walking the entire Mine hierarchy. On any mismatch the existing
+// bounded visible-table discovery remains the authority. Never use KVC,
+// execute a getter, load a view, or inspect an arbitrary object's fields.
+static id MCDReadExactObjectIvar(id object,Class exact,const char *name,const char *encoding){
+    if(!object||!exact||object_getClass(object)!=exact||!name||!encoding)return nil;
+    Ivar ivar=class_getInstanceVariable(exact,name);
+    const char *type=ivar?ivar_getTypeEncoding(ivar):NULL;
+    if(!type||strcmp(type,encoding))return nil;
+    return object_getIvar(object,ivar);
+}
+// Canonical object identity can be read even as its new table is still
+// attaching. This allows old callbacks to decline a definitive replacement.
+static UITableView *MCDMineNativeTablePointer(UIViewController *root,UIView *__autoreleasing *centerOut){
+    if(centerOut)*centerOut=nil;
+    if(!NSThread.isMainThread||!root.viewIfLoaded)return nil;
+    Class rootClass=MCDExactAppClass(@"MCDUserCenterViewController",UIViewController.class);
+    Class centerClass=MCDExactAppClass(@"MCDMyCenterView",UIView.class);
+    UIView *center=MCDReadExactObjectIvar(root,rootClass,"_myCenterView","@\"MCDMyCenterView\"");
+    if(!center||object_getClass(center)!=centerClass)return nil;
+    UITableView *table=MCDReadExactObjectIvar(center,centerClass,"_bgTableView","@\"UITableView\"");
+    if(![table isKindOfClass:UITableView.class])return nil;
+    if(centerOut)*centerOut=center;
+    return table;
+}
+static void MCDMineTables(UIViewController *root,UIWindow *w,NSMutableArray<UITableView *> *out,NSUInteger *budget);
 static NSUInteger MCDMyKnownLabel(NSString *name) {
     return name.length<=16?[MCDMyLabels() indexOfObject:name]:NSNotFound;
 }
@@ -1347,6 +1379,8 @@ static BOOL MCDCouponHasLabels(UITableViewCell *cell) {
     return budget&&mcd_coupon_dates_match(dateMask);
 }
 static BOOL MCDMyCouponShape(UIWindow *w,UITableViewCell *cell) {
+    // Retain the V62 date/content proof. The IPA class identity alone
+    // never authorizes hiding an unpopulated or reused coupon row.
     if(!w||!cell||!MCDCouponHasLabels(cell))return NO;
     CGRect row=MCDRect(cell,w);if(!MCDNearRect(row,row,0,0,440,140))return NO;
     NSUInteger carousel=0,more=0,tabs=0;
@@ -1481,9 +1515,14 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
     UITabBarController *tabs=self.tabs;
     UIViewController *last=tabs.viewControllers.lastObject;
     UIViewController *root=[last isKindOfClass:UINavigationController.class]?((UINavigationController *)last).viewControllers.firstObject:last;
-    return self.original && self.source && table==self.table && object_getClass(table)==MCDScopedTableClass && table.delegate==self &&
+    BOOL owned=self.original && self.source && table==self.table && object_getClass(table)==MCDScopedTableClass && table.delegate==self &&
         table.dataSource==self.source && self.mineRoot&&self.mineContainer&&last==self.mineContainer&&root==self.mineRoot&&
         MCDInside(table,root.viewIfLoaded)&&mcd_entry_context_allowed(tabs.viewControllers.count,tabs.selectedIndex);
+    if(!owned)return NO;
+    // Read-only canonical pointer check inside UIKit callbacks. No row,
+    // data-source, layout or observation teardown queries here.
+    UITableView *native=MCDMineNativeTablePointer(root,NULL);
+    return !native||native==table;
 }
 - (BOOL)validForGeometryCallbacks:(UITableView *)table {
     return !self.invalid&&[self validIdentity:table];
@@ -1514,6 +1553,7 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
     // visual-only callback: use the supplied path, never query row counts,
     // begin/end updates, or call the external refresh/height machinery.
     if([self.original respondsToSelector:_cmd])[self.original tableView:table willDisplayCell:cell forRowAtIndexPath:path];
+    if(![self validIdentity:table])return;
     NSNumber *expected=self.mapping[path];
     if(expected && !MCDMyRawMatches(cell,expected.unsignedIntegerValue))self.invalid=YES;
     if(table==self.table&&table.delegate==self&&table.dataSource==self.source&&
@@ -1530,6 +1570,30 @@ static void MCDGuardStop(void);
 static void MCDGuardBegin(UIWindow *w,UITabBarController *tabs,NSUInteger to);
 static void MCDGuardSelected(UITabBarController *tabs);
 #include "MCDMyCompact.inc"
+// Only bypass the legacy unique-table walk after that exact table has
+// already been observed successfully. A new/unknown table always goes
+// through bounded discovery, even if its ivar is present in the IPA.
+static BOOL MCDMineScopedIdentity(UITableView *table){
+    if(MCDMineRebinding||!table||table!=MCDMineScopedTable||object_getClass(table)!=MCDScopedTableClass||
+       !MCDMineScopedSource||!MCDMineScopedDelegate||table.dataSource!=MCDMineScopedSource)return NO;
+    if(MCDMyDelegate)
+        return table.delegate==MCDMyDelegate&&MCDMyDelegate.table==table&&MCDMyDelegate.original==MCDMineScopedDelegate;
+    return table.delegate==MCDMineScopedDelegate;
+}
+static void MCDMineTables(UIViewController *root,UIWindow *w,NSMutableArray<UITableView *> *out,NSUInteger *budget){
+    if(!root||!w||!out||!budget||!*budget||MCDMineRebinding)return;
+    UIView *center=nil;
+    UITableView *verified=MCDMineNativeTablePointer(root,&center);
+    if(verified&&MCDMineScopedIdentity(verified)&&MCDLive(center,w)&&MCDLive(verified,w)&&
+       MCDInside(center,root.viewIfLoaded)&&MCDInside(verified,center)&&verified.window==w&&
+       verified.dataSource==(id)center&&!MCDSkipText(center)&&!MCDSkipText(verified)){
+        --*budget;[out addObject:verified];MCDLogRecord(@"mine_exact_table",verified,0,0,0,YES);return;
+    }
+    MCDMyTables(root.viewIfLoaded,w,out,0,budget);
+    // A definitive native pointer different from the one remaining in
+    // the visible hierarchy is a transition, not a second target.
+    if(verified&&out.count==1&&out.firstObject!=verified)[out removeAllObjects];
+}
 #include "MCDMyPair.inc"
 // V29: native card and native recognizer only. No new action or overlay.
 static __weak UITableViewCell *WideCell;
@@ -1814,13 +1878,54 @@ static BOOL MCDPairReviewVisual(UITableView *table,UITableViewCell *cell,NSIndex
 // exact-shape cards. Modal, keyboard, background, sensitive page and
 // assistive modes never may. Height callbacks keep their read-only
 // snapshot exception and do not use this gate.
+static BOOL MCDMineOwnershipChanged(UITableView *native){
+    return native&&((MCDMineScopedTable&&MCDMineScopedTable!=native)||
+                   (MCDMyDelegate.table&&MCDMyDelegate.table!=native));
+}
+static void MCDMineResetOwnership(UIViewController *root){
+    if(MCDMineRebinding)return;
+    UITableView *oldScope=MCDMineScopedTable;
+    MCDLab14MyDelegate *oldProxy=MCDMyDelegate;
+    if(!oldScope&&!oldProxy)return;
+    // This may be called during UIKit's native layout/appearance.
+    // Synchronously deny old visual/height callbacks, but never perform
+    // structural teardown inside that callback; defer it exactly once.
+    MCDMineRebinding=YES;
+    NSUInteger generation=++MCDMineRebindGeneration;
+    if(oldProxy)oldProxy.invalid=YES;
+    __weak UIViewController *pending=root;
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(generation!=MCDMineRebindGeneration||!MCDMineRebinding)return;
+        UIViewController *expected=pending;
+        @try{
+            // Released old references do not cancel full visual cleanup;
+            // a newer, different owner may never be cleaned by this block.
+            BOOL oldOrReleased=(!MCDMineScopedTable||MCDMineScopedTable==oldScope)&&
+                (!MCDMyDelegate||MCDMyDelegate==oldProxy);
+            if(expected&&expected==MCDRetainedMineRoot&&oldOrReleased){
+                MCDMineShieldReset();MCDRestoreMy();
+            }
+        }@finally{if(generation==MCDMineRebindGeneration)MCDMineRebinding=NO;}
+        MCDMarkEndpointDirty(expected);
+    });
+}
+static BOOL MCDMineVisualOwnerCurrent(UIViewController *root,UITableView *table){
+    if(MCDMineRebinding||!root||!table)return NO;
+    UITableView *native=MCDMineNativeTablePointer(root,NULL);
+    if(native&&native!=table){
+        if(MCDMineOwnershipChanged(native))MCDMineResetOwnership(root);
+        else MCDMarkEndpointDirty(root);
+        return NO;
+    }
+    return !MCDMineOwnershipChanged(table);
+}
 static BOOL MCDMineVisualContext(UIWindow *w,UITableView *table){
     UIViewController *mine=MCDRetainedMineRoot;
-    if(!w||!table||!mine||MCDArmed||MCDKeyboard||table.window!=w||
+    if(!w||!table||!mine||MCDMineRebinding||MCDArmed||MCDKeyboard||table.window!=w||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
        UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()||
        MCDSensitiveController(mine)||!MCDInside(table,mine.viewIfLoaded))return NO;
-    if(!MCDSafeEndpointRoot(w,mine))return NO;
+    if(!MCDSafeEndpointRoot(w,mine)||!MCDMineVisualOwnerCurrent(mine,table))return NO;
     MCDPresenterReason reason=MCD_PRESENTER_READY;
     UIViewController *top=MCDDiagnosticPresenterWithReason(w,&reason);
     if(top==mine)return YES;
@@ -1905,26 +2010,29 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
 // proxy will ever install (e.g. only prize/wallet hiding is enabled).
 // Observation forwards every original IMP; hiding still needs exact shape.
 static BOOL MCDObserveMineTable(UIWindow *w,UIViewController *root,UITableView *known){
-    if(!w||!root||root!=MCDRetainedMineRoot||!MCDMyEnabled.count||!root.viewIfLoaded)return NO;
-    UITableView *existing=MCDMineScopedTable;
-    if(existing){
-        BOOL delegateOK=existing.delegate==MCDMineScopedDelegate||
-            (existing.delegate==MCDMyDelegate&&MCDMyDelegate.table==existing&&
-             MCDMyDelegate.original==MCDMineScopedDelegate);
-        if(MCDInside(existing,root.viewIfLoaded)&&existing.window==w&&
-           object_getClass(existing)==MCDScopedTableClass&&
-           existing.dataSource==MCDMineScopedSource&&delegateOK){
-            MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_TABLE);MCDMineShieldBegin(existing,NO);return YES;
-        }
-        MCDRestoreMineTableObservation();
-        if(MCDMyDelegate.table==existing)MCDStopMyCollapse();
+    if(!w||!root||root!=MCDRetainedMineRoot||MCDMineRebinding||!MCDMyEnabled.count||!root.viewIfLoaded)return NO;
+    UITableView *native=MCDMineNativeTablePointer(root,NULL);
+    if(MCDMineOwnershipChanged(native)){
+        MCDMineResetOwnership(root);return NO;
     }
     UITableView *table=known;
     if(!table){
         NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
-        MCDMyTables(root.viewIfLoaded,w,tables,0,&budget);
+        MCDMineTables(root,w,tables,&budget);
         if(!budget||tables.count!=1)return NO;
         table=tables.firstObject;
+    }
+    if(native&&native!=table)return NO;
+    if(MCDMineOwnershipChanged(table)){
+        MCDMineResetOwnership(root);return NO;
+    }
+    UITableView *existing=MCDMineScopedTable;
+    if(existing){
+        if(existing==table&&MCDMineScopedIdentity(existing)&&
+           MCDInside(existing,root.viewIfLoaded)&&existing.window==w){
+            MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_TABLE);MCDMineShieldBegin(existing,NO);return YES;
+        }
+        MCDMineResetOwnership(root);return NO;
     }
     id<UITableViewDelegate> original=table.delegate==MCDMyDelegate?
         MCDMyDelegate.original:table.delegate;
@@ -1948,10 +2056,7 @@ static void MCDMineLayoutReview(UITableView *t){
        MCDUpdatingHeights||!MCDMyEnabled.count)return;
     UIWindow *w=t.window;
     if(!w||!MCDMineVisualContext(w,t))return;
-    BOOL delegateOK=t.delegate==MCDMineScopedDelegate||
-        (t.delegate==MCDMyDelegate&&MCDMyDelegate.table==t&&
-         MCDMyDelegate.original==MCDMineScopedDelegate);
-    if(t.dataSource!=MCDMineScopedSource||!delegateOK)return;
+    if(!MCDMineScopedIdentity(t)){MCDMineResetOwnership(MCDRetainedMineRoot);return;}
     MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_LAYOUT);
     MCDMineLayoutBusy=YES;
     @try{
@@ -2004,10 +2109,14 @@ static void MCDMineLayoutReview(UITableView *t){
     }@finally{MCDMineLayoutBusy=NO;}
 }
 static void MCDApplyMy(UIWindow *w,UIViewController *top) {
+    if(MCDMineRebinding)return;
     if (!MCDMyEnabled.count || !MCDIsMine(top)) { MCDRestoreMy(); return; }
     NSMutableArray<UITableView *> *tables=[NSMutableArray array]; NSUInteger budget=3000;
-    MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
+    MCDMineTables(top,w,tables,&budget);
     if (!budget || tables.count!=1) {
+        if(MCDMineOwnershipChanged(MCDMineNativeTablePointer(top,NULL))){
+            MCDMineResetOwnership(top);return;
+        }
         MCDLogRecord(@"mine_table_reject",top,tables.count,budget?0:1,0,YES);
         WideRestore();
         if(!MCDMyDelegate||!MCDInside(MCDMyDelegate.table,top.viewIfLoaded)||
@@ -2015,7 +2124,7 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
         return;
     }
     UITableView *table=tables[0];
-    MCDObserveMineTable(w,top,table);
+    if(!MCDObserveMineTable(w,top,table))return;
     if(WideCards&&(!WideCell||MCDTableForCell(WideCell)!=table||![table.visibleCells containsObject:WideCell])){
         MCDLogRecord(@"badge_restore_not_visible",WideCell,WideCell!=nil,MCDTableForCell(WideCell)==table,0,NO);
         WideRestore();
@@ -2564,17 +2673,20 @@ static BOOL MCDGuardVisualPass(UIViewController *root,UITableView *table){
     @try{
         if((!root||root==MCDRetainedHomeRoot)&&(!table||table==MCDHomeScopedTable))
             homeReady=MCDGuardHome(w,MCDHomeScopedTable);
-        if((!root||root==MCDRetainedMineRoot)&&WideCell&&WideCards.count==3){
+        if(!MCDMineRebinding&&(!root||root==MCDRetainedMineRoot)&&WideCell&&WideCards.count==3){
             UITableView *mine=MCDTableForCell(WideCell);
             if(mine&&mine.window==w&&(!table||table==mine)&&MCDInside(mine,MCDRetainedMineRoot.viewIfLoaded)&&
-               MCDMyDelegate.table==mine&&[MCDMyDelegate validIdentity:mine]&&
+               MCDMineVisualOwnerCurrent(MCDRetainedMineRoot,mine)&&
+               MCDMyDelegate.table==mine&&[MCDMyDelegate validForGeometryCallbacks:mine]&&
                WideSame(mine,WideCell,WidePath))
                 WideDress(WideCards.firstObject,NO);
         }
-        if((!root||root==MCDRetainedMineRoot)&&MCDPairCell&&MCDPairExpanded){
+        if(!MCDMineRebinding&&(!root||root==MCDRetainedMineRoot)&&MCDPairCell&&MCDPairExpanded){
             UITableView *mine=MCDTableForCell(MCDPairCell);
             if(mine&&mine.window==w&&(!table||table==mine)&&MCDInside(mine,MCDRetainedMineRoot.viewIfLoaded)&&
-               (!MCDMyDelegate||(MCDMyDelegate.table==mine&&[MCDMyDelegate validIdentity:mine])))
+               MCDMineVisualOwnerCurrent(MCDRetainedMineRoot,mine)&&
+               ((!MCDMyDelegate&&MCDMineScopedIdentity(mine))||
+                (MCDMyDelegate.table==mine&&[MCDMyDelegate validForGeometryCallbacks:mine])))
                 MCDPairReviewVisual(mine,MCDPairCell,MCDPairPath);
         }
     }@finally{MCDGuardBusy=NO;}
@@ -2740,11 +2852,12 @@ static void MCDObservationTick(MCDDiagPage page,NSUInteger generation,CADisplayL
     }
     // Mine: confirmed table only; discovery is throttled to an event-scale
     // cadence, never a root traversal on every display-link tick.
-    BOOL mineIdentityOK=MCDMineScopedTable&&MCDInside(MCDMineScopedTable,root.viewIfLoaded)&&
-        MCDMineScopedTable.dataSource==MCDMineScopedSource&&
-        (MCDMineScopedTable.delegate==MCDMineScopedDelegate||
-         (MCDMineScopedTable.delegate==MCDMyDelegate&&MCDMyDelegate.table==MCDMineScopedTable&&
-          MCDMyDelegate.original==MCDMineScopedDelegate));
+    if(MCDMineRebinding)return;
+    UITableView *native=MCDMineNativeTablePointer(root,NULL);
+    if(MCDMineOwnershipChanged(native)){MCDMineResetOwnership(root);return;}
+    if(MCDMineScopedTable&&!MCDMineScopedIdentity(MCDMineScopedTable)){MCDMineResetOwnership(root);return;}
+    BOOL mineIdentityOK=MCDMineScopedIdentity(MCDMineScopedTable)&&
+        (!native||native==MCDMineScopedTable)&&MCDInside(MCDMineScopedTable,root.viewIfLoaded);
     if(!mineIdentityOK){
         if(MCDObserveTicks[page]%6==1)MCDObserveMineTable(w,root,nil);
         return;
@@ -3062,9 +3175,17 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
         if(MCDYellowApplied)MCDVisualRestore(MCDYellowContent);
         MCDYellowApplied=NO;MCDYellowCell=nil;MCDYellowContent=nil;
     }
+    // Do not partially tear down the old Mine scope while its coalesced
+    // full cleanup is pending. Root replacement above already fully restores.
+    if(MCDMineRebinding)return YES;
+    if(MCDMineOwnershipChanged(MCDMineNativeTablePointer(mine,NULL))){
+        MCDMineResetOwnership(mine);return YES;
+    }
     if(MCDMyDelegate && (!MCDMyDelegate.table ||
        MCDMyDelegate.table.delegate!=MCDMyDelegate || MCDMyDelegate.table.dataSource!=MCDMyDelegate.source ||
-       !MCDInside(MCDMyDelegate.table,mine.viewIfLoaded)))MCDStopMyCollapse();
+       !MCDInside(MCDMyDelegate.table,mine.viewIfLoaded))){
+        MCDMineResetOwnership(mine);return YES;
+    }
     for(UIView *v in MCDMyHidden.keyEnumerator.allObjects){
         BOOL owned=MCDInside(v,mine.viewIfLoaded)&&MCDVisualStillOwned(v);
         if(top==mine)owned=owned&&MCDVisualBound(v);
@@ -3133,9 +3254,13 @@ static void MCDFlushDirtyRoots(void){
     // same-table busy transition keeps its event until a subsequent natural
     // run-loop turn. A definite replacement can safely release stale state.
     if(bit==MCDDirtyMine&&MCDMyEnabled.count){
+        if(MCDMineRebinding)return;
         NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
-        MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
+        MCDMineTables(top,w,tables,&budget);
         UITableView *old=MCDMyDelegate.table;
+        if(MCDMineOwnershipChanged(MCDMineNativeTablePointer(top,NULL))){
+            MCDMineResetOwnership(top);return;
+        }
         if(!budget||tables.count!=1){
             if(old&&!MCDInside(old,top.viewIfLoaded)){
                 MCDDirtyFlushing=YES;@try{MCDStopMyCollapse();}@finally{MCDDirtyFlushing=NO;}
@@ -3143,8 +3268,8 @@ static void MCDFlushDirtyRoots(void){
             return;
         }
         UITableView *current=tables.firstObject;
-        if(old&&old!=current){
-            MCDDirtyFlushing=YES;@try{MCDStopMyCollapse();}@finally{MCDDirtyFlushing=NO;}
+        if(MCDMineOwnershipChanged(current)){
+            MCDMineResetOwnership(top);return;
         }
         if(!MCDCanRelayout(current))return;
     }
@@ -3219,7 +3344,7 @@ static void MCDPrimeBinding(void){
     BOOL visualReady=visual;
     if(!home&&visual){
         NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
-        MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
+        MCDMineTables(top,w,tables,&budget);
         visualReady=budget&&tables.count==1&&MCDCanRelayout(tables.firstObject);
         if(!visualReady&&!navigation)return;
     }
@@ -3266,14 +3391,9 @@ static void MCDPreDisplayRoot(UIViewController *root){
         if(!MCDEarlyHome.count){MCDApplyHome(w,root);MCDApplyShortcuts(w,root);}
         if((MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinCapturePending)MCDApplySkin(w,root);
     }else if(root==MCDRetainedMineRoot&&MCDMyEnabled.count){
-        MCDObserveMineTable(w,root,nil);
+        if(!MCDObserveMineTable(w,root,nil))return;
         UITableView *table=MCDMineScopedTable;
-        if(!table){
-            NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
-            MCDMyTables(root.viewIfLoaded,w,tables,0,&budget);
-            if(!budget||tables.count!=1)return;
-            table=tables.firstObject;
-        }
+        if(!table||!MCDMineVisualContext(w,table))return;
         MCDMineLayoutReview(table);
         for(UITableViewCell *cell in table.visibleCells){
             NSIndexPath *path=[table indexPathForCell:cell];

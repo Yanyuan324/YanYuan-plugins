@@ -607,7 +607,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 62" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 63" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -907,3 +907,152 @@ assert "MCDMineVerifiedHidesCoupon==hidesCoupon" in shield_begin
 assert "CGRectEqualToRect(MCDMineVerifiedBody,body)" in shield_begin
 assert "if(![MCDMyEnabled containsIndex:17]){MCDMineShieldDrop(5);return;}" in presentation
 print("V62 two/three-date coupon guard, live safe body clip and reload-safe shield passed")
+
+# V63: compact geometry is visual only; full navigation mode and measured
+# hits remain unchanged. The single selection lens never intercepts touches.
+assert 'let compact = model.items.count == 2' in swift
+assert 'let width = compact ? min(available, 202) : available' in swift
+assert 'let lift = compact && !reduceMotion && (model.compactLensLifted || activeDrag)' in swift
+assert 'if compact && !reduceTransparency' in swift
+assert 'surface.glassEffect(.regular.interactive(true), in: Capsule())' in swift
+assert '.glassEffect(.regular, in:Capsule())' in swift
+ordered(swift, 'func update(_ index: Int)', 'selection != index', 'selection = index', 'animationEpoch += 1', 'if items.count == 2', 'compactLensLifted = true', 'self.animationEpoch == epoch', 'self.compactLensLifted = false')
+ordered(swift, '.frame(width:pillWidth,height:pillHeight)', '.offset(x:pillX)', '.allowsHitTesting(false)', '.accessibilityHidden(true)', 'HStack(spacing: 0)', '.frame(width: slotWidth, height: height - 8)', 'MCDGlassFramesKey.self')
+assert 'guard model.glassFallback' in swift and 'view.bounds.insetBy(dx: -1, dy: -1).contains(rect)' in swift
+assert 'LongPressGesture(minimumDuration: 0.8' in swift and 'model.requestSettings(item.id)' in swift
+# Geometry model: visible artwork stays in the transparent host for
+# realistic phone widths, while fixed hit regions are at least 44pt.
+def glass_geometry(host, count, temporal_lift, selected, drag=None, velocity=0, reduce_motion=False):
+    compact = count == 2
+    available = max(0,host-24)
+    width = min(available,202) if compact else available
+    slot = max(0,(width-8)/count)
+    active=drag is not None
+    lifted=compact and not reduce_motion and (temporal_lift or active)
+    drag_stretch=1+min(0.20,abs(velocity)/6000)
+    center = 4+slot*(selected+0.5) if not active else max(4+slot/2,min(width-4-slot/2,drag-(host-width)/2))
+    grow = max(1.13,drag_stretch if active else 1) if lifted else drag_stretch if active and not reduce_motion else 1
+    extra = 8 if lifted else 0
+    pillw = max(0,min(width-12+2*extra,max(0,slot-(2 if compact else 4))*grow))
+    edge = -extra if lifted else 4 if compact else 5
+    x=max(edge,min(width-pillw-edge,center-pillw/2))
+    return width,slot,pillw,x,64-(8 if compact else 10)+(12 if lifted else 0)
+geometry_cases=0
+for host in range(180,1025):
+    for count in (2,4,5):
+        for temporal_lift in (False,True):
+            for reduce_motion in (False,True):
+                for selected in range(count):
+                    for drag in (None,-20,0,host/2,host,host+20):
+                        for velocity in (0,600,1200,2400):
+                            w,slot,pillw,x,h=glass_geometry(host,count,temporal_lift,selected,drag,velocity,reduce_motion)
+                            # Same min-size readiness condition as Swift.
+                            if slot<44:
+                                assert count>2
+                                continue
+                            assert h<=82
+                            assert abs(w-(min(host-24,202) if count==2 else host-24))<1e-9
+                            assert (host-w)/2+x>=0 and (host-w)/2+x+pillw<=host
+                            assert (host-w)/2+4+slot*count<host
+                            if count>2:
+                                # Full-mode visual geometry must equal V62.
+                                old_slot=(host-32)/count
+                                old_center=4+old_slot*(selected+0.5) if drag is None else max(4+old_slot/2,min(w-4-old_slot/2,drag-12))
+                                old_stretch=1+min(0.2,abs(velocity)/6000) if drag is not None and not reduce_motion else 1
+                                old_pill=max(0,min(w-12,(old_slot-4)*old_stretch))
+                                old_x=max(5,min(w-old_pill-5,old_center-old_pill/2))
+                                assert abs(pillw-old_pill)<1e-7 and abs(x-old_x)<1e-7 and h==54
+                            geometry_cases+=1
+print("V63 actual drag geometry combinations:",geometry_cases)
+print("V63 compact geometry, single noninteractive lens, full-mode isolation and navigation guards passed")
+
+
+# V63 original IPA-proven Mine identity. Exact typed object ivar only,
+# existing observed table is the sole accelerated path; new identities
+# return to prior bounded discovery with full teardown when changed.
+ivar=main.split("static id MCDReadExactObjectIvar(",1)[1].split("\n}",1)[0]
+ordered(ivar,"object_getClass(object)!=exact","class_getInstanceVariable","ivar_getTypeEncoding","strcmp(type,encoding)","object_getIvar(object,ivar)")
+assert all(tok not in ivar for tok in ("valueForKey","performSelector","objc_msgSend","[object set"))
+native_table=main.split("static UITableView *MCDMineNativeTablePointer(",1)[1].split("\n}",1)[0]
+ordered(native_table,"NSThread.isMainThread","root.viewIfLoaded","MCDUserCenterViewController","MCDMyCenterView","_myCenterView","object_getClass(center)!=centerClass","_bgTableView","isKindOfClass:UITableView.class","return table")
+mine_scope=main.split("static BOOL MCDMineScopedIdentity(",1)[1].split("\n}",1)[0]
+ordered(mine_scope,"table!=MCDMineScopedTable","object_getClass(table)!=MCDScopedTableClass","table.dataSource!=MCDMineScopedSource","if(MCDMyDelegate)","table.delegate==MCDMyDelegate","MCDMyDelegate.table==table","MCDMyDelegate.original==MCDMineScopedDelegate","return table.delegate==MCDMineScopedDelegate")
+mine_tables=main.split("static void MCDMineTables(",2)[2].split("\n}",1)[0]
+ordered(mine_tables,"MCDMineNativeTablePointer","MCDMineScopedIdentity(verified)","MCDLive(center,w)","MCDInside(center,root.viewIfLoaded)","MCDInside(verified,center)","verified.dataSource==(id)center","[out addObject:verified]","return;","MCDMyTables(root.viewIfLoaded,w,out,0,budget)","out.firstObject!=verified","removeAllObjects")
+observe=main.split("static BOOL MCDObserveMineTable(",1)[1].split("\n}",1)[0]
+ordered(observe,"MCDMineOwnershipChanged(native)","MCDMineResetOwnership(root);return NO;","MCDMineTables(root,w,tables,&budget)","MCDMineOwnershipChanged(table)","MCDMineResetOwnership(root);return NO;","existing==table&&MCDMineScopedIdentity(existing)","MCDMineShieldBegin(existing,NO);return YES")
+reset=main.split("static void MCDMineResetOwnership(",1)[1].split("\n}",1)[0]
+ordered(reset,"if(MCDMineRebinding)return","oldScope=MCDMineScopedTable","oldProxy=MCDMyDelegate","MCDMineRebinding=YES","generation=++MCDMineRebindGeneration","oldProxy.invalid=YES","dispatch_async(dispatch_get_main_queue()","generation!=MCDMineRebindGeneration","MCDMineScopedTable==oldScope","MCDMyDelegate==oldProxy","expected==MCDRetainedMineRoot&&oldOrReleased","MCDMineShieldReset();MCDRestoreMy();","generation==MCDMineRebindGeneration","MCDMineRebinding=NO","MCDMarkEndpointDirty")
+assert "MCDRestoreMy" not in reset.split("dispatch_async",1)[0]
+context=main.split("static BOOL MCDMineVisualContext(UIWindow *w,UITableView *table){",1)[1].split("\n}",1)[0]
+ordered(context,"MCDMineRebinding","MCDSafeEndpointRoot","MCDMineVisualOwnerCurrent","return NO","MCDDiagnosticPresenterWithReason")
+assert "if(!MCDObserveMineTable(w,top,table))return;" in main
+assert "if(!MCDObserveMineTable(w,root,nil))return;" in main
+assert "(!native||native==MCDMineScopedTable)" in main
+# No widened date predicate in V63: metadata identifies class, but it
+# does not by itself authorize hiding/collapsing an unpopulated row.
+coupon_shape=main.split("static BOOL MCDMyCouponShape(",1)[1].split("\n}",1)[0]
+ordered(coupon_shape,"!MCDCouponHasLabels(cell)","440,140","carousel==1&&more==1&&tabs==1")
+assert "if(!MCDCouponHasLabels(cell))return NO;" in main.split("static BOOL MCDMyRawMatches(",1)[1].split("\n}",1)[0]
+assert "MCDExactCouponRole" not in main
+# Replacement counterexample: new B canonical, old A visible or hidden.
+# Any identity mismatch rejects the fast path; cleanup must occur before
+# another target can be installed.
+def mine_plan(native,scoped,proxy,source_ok,delegate_ok,visible):
+    if native is not None and ((scoped is not None and scoped!=native) or (proxy is not None and proxy!=native)):
+        return "reset"
+    if native is not None and scoped==native and source_ok and delegate_ok and proxy in (None,native):
+        return "fast"
+    if len(visible)==1 and (native is None or visible[0]==native):
+        return "unique"
+    return "deny"
+assert mine_plan("B","A",None,True,True,["A","B"])=="reset"
+assert mine_plan("B","A",None,True,True,["B"])=="reset"
+assert mine_plan("B",None,"A",True,True,["B"])=="reset"
+assert mine_plan("A","A","A",True,True,["A"])=="fast"
+assert mine_plan("B",None,None,True,True,["A","B"])=="deny"
+assert mine_plan("B",None,None,True,True,["B"])=="unique"
+assert mine_plan("B",None,None,True,True,["A"])=="deny"
+assert mine_plan("A","A","A",False,True,["A"])=="unique"
+print("V63 IPA exact Mine identity, single-observer rebinding, and V62 coupon guard preserved")
+
+identity=main.split("- (BOOL)validIdentity:(UITableView *)table {",1)[1].split("\n}",1)[0]
+ordered(identity,"BOOL owned=","if(!owned)return NO;","MCDMineNativeTablePointer(root,NULL)","return !native||native==table")
+for tok in ("MCDTableSignature","numberOfSections","numberOfRows","visibleCells","beginUpdates","endUpdates","MCDMineResetOwnership"):
+    assert tok not in identity
+owner=main.split("static BOOL MCDMineVisualOwnerCurrent(",1)[1].split("\n}",1)[0]
+ordered(owner,"MCDMineRebinding","MCDMineNativeTablePointer","native&&native!=table","MCDMineOwnershipChanged(native)","MCDMineResetOwnership(root)","return NO")
+assert main.count("MCDMineVisualOwnerCurrent(MCDRetainedMineRoot,mine)")==2
+assert "if(!MCDMineScopedIdentity(t)){MCDMineResetOwnership(MCDRetainedMineRoot);return;}" in main
+assert "if(MCDMineScopedTable&&!MCDMineScopedIdentity(MCDMineScopedTable)){MCDMineResetOwnership(root);return;}" in main
+assert "++MCDMineRebindGeneration;MCDMineRebinding=NO;" in main
+# Old read-only height/selection decisions decline immediately when the
+# canonical pointer changes, including before queued reset has run.
+def geometry_callback_valid(invalid, native, bound):
+    return not invalid and (native is None or native==bound)
+assert not geometry_callback_valid(False,"B","A")
+assert geometry_callback_valid(False,None,"A")
+assert not geometry_callback_valid(True,"A","A")
+# Stale generation cannot touch a new owner. Released old references
+# must not prevent complete cleanup of the old visual records.
+def deferred_cleanup(scheduled, current, rebinding, oldroot, root, oldscope, scope, oldproxy, proxy):
+    return (scheduled==current and rebinding and oldroot is not None and oldroot==root
+            and scope in (None,oldscope) and proxy in (None,oldproxy))
+assert deferred_cleanup(1,1,True,"R","R","A",None,"P",None)
+assert not deferred_cleanup(1,2,True,"R","R","A","B","P","Q")
+assert not deferred_cleanup(1,1,True,"R","S","A","A","P","P")
+assert not deferred_cleanup(1,1,True,"R","R","A","B","P",None)
+assert not deferred_cleanup(1,1,False,"R","R","A",None,"P",None)
+print("V63 immediate stale callback rejection, strict scoped identity and generation-safe complete cleanup passed")
+
+# Even without a height proxy, the pair repainter may only use the
+# still-observed table and unchanged datasource/delegate relationship.
+pair_guard=main.split("if(!MCDMineRebinding&&(!root||root==MCDRetainedMineRoot)&&MCDPairCell&&MCDPairExpanded){",1)[1].split("\n        }",1)[0]
+ordered(pair_guard,"MCDMineVisualOwnerCurrent","!MCDMyDelegate&&MCDMineScopedIdentity(mine)","MCDMyDelegate.table==mine","validForGeometryCallbacks:mine","MCDPairReviewVisual")
+def pair_repair_allowed(has_proxy,scope_valid,proxy_same,proxy_geom):
+    return (not has_proxy and scope_valid) or (has_proxy and proxy_same and proxy_geom)
+assert pair_repair_allowed(False,True,False,False)
+assert not pair_repair_allowed(False,False,False,False)
+assert pair_repair_allowed(True,False,True,True)
+assert not pair_repair_allowed(True,True,True,False)
+print("V63 no-proxy order/favorite repair requires exact active table scope")
