@@ -88,6 +88,7 @@ static __weak UITableView *MCDMineShieldTable,*MCDMineSnapshotTable;
 static UIView *MCDMineSnapshot;
 static __weak UITableView *MCDMineVerifiedTable;
 static CGRect MCDMineVerifiedBounds,MCDMineVerifiedBody;
+static BOOL MCDMineVerifiedHidesCoupon;
 static CFTimeInterval MCDMineShieldStart,MCDMineBudgetStart;
 static unsigned MCDMineShieldStable,MCDMineBudgetUsed;
 static BOOL MCDMineVisitShielded;
@@ -118,6 +119,22 @@ static CGRect MCDMineBodyRect(UITableView *table,UITableViewCell **profileOut){
     if(!profile)return CGRectZero;
     CGRect header=[profile convertRect:profile.bounds toView:table];
     CGFloat cut=MAX(CGRectGetMinY(bounds),CGRectGetMaxY(header)+32*scale);
+    // When the coupon switch is OFF, the transparent yellow coupon row
+    // is part of the native header too. Never paint over it with the
+    // opaque body shield; if the exact live row is not proven, skip.
+    if(![MCDMyEnabled containsIndex:17]){
+        UITableViewCell *coupon=nil;
+        for(UITableViewCell *cell in table.visibleCells){
+            if(cell==profile||!MCDMyCouponShape(table.window,cell))continue;
+            if(coupon)return CGRectZero;
+            coupon=cell;
+        }
+        if(!coupon)return CGRectZero;
+        CGRect couponRect=[coupon convertRect:coupon.bounds toView:table];
+        double couponCut=mcd_mine_visible_coupon_cut(CGRectGetMaxY(header),CGRectGetMinY(couponRect),CGRectGetMaxY(couponRect),scale);
+        if(!isfinite(couponCut))return CGRectZero;
+        cut=MAX(cut,couponCut);
+    }
     if(cut>=CGRectGetMaxY(bounds)-50)return CGRectZero;
     if(profileOut)*profileOut=profile;
     return CGRectMake(CGRectGetMinX(bounds),cut,CGRectGetWidth(bounds),CGRectGetMaxY(bounds)-cut);
@@ -148,7 +165,7 @@ static void MCDMineShieldDrop(NSInteger reason){
 }
 static void MCDMineShieldReset(void){
     MCDMineShieldDrop(3);MCDMineVisitShielded=NO;
-    MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;MCDMineVerifiedTable=nil;MCDMineVerifiedBounds=CGRectZero;MCDMineVerifiedBody=CGRectZero;
+    MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;MCDMineVerifiedTable=nil;MCDMineVerifiedBounds=CGRectZero;MCDMineVerifiedBody=CGRectZero;MCDMineVerifiedHidesCoupon=NO;
 }
 @interface MCDLab55MineClock : NSObject
 - (void)tick:(CADisplayLink *)link;
@@ -164,7 +181,12 @@ static void MCDMineShieldReset(void){
     CGRect body=MCDMineBodyRect(table,&profile);
     if(CGRectIsEmpty(body)){MCDLogRecord(@"mine_body_cover_skip",table,2,0,0,YES);MCDMineShieldDrop(5);return;}
     CGRect frame=[table convertRect:body toView:table.superview];
-    if(!CGRectEqualToRect(frame,MCDMineShield.frame))MCDMineShield.frame=frame;
+    if(!CGRectEqualToRect(frame,MCDMineShield.frame)){
+        // Do not resize a snapshot across a live coupon/header geometry
+        // change; it is safer to remove the optional shield altogether.
+        if(![MCDMyEnabled containsIndex:17]){MCDMineShieldDrop(5);return;}
+        MCDMineShield.frame=frame;
+    }
     NSInteger mask=MCDMineReadyMask(table);
     if(mask!=MCDMineLastMask){MCDMineLastMask=mask;MCDLogRecord(@"mine_frame_mask",table,mask,0,0,NO);}
     MCDMineShieldStable=mask==0?MCDMineShieldStable+1:0;
@@ -172,7 +194,9 @@ static void MCDMineShieldReset(void){
         // The native UI has had multiple rendering transactions to settle.
         // Snapshot only the verified body, never the yellow profile header.
         MCDMineVerifiedTable=table;MCDMineVerifiedBounds=table.bounds;MCDMineVerifiedBody=body;
+        MCDMineVerifiedHidesCoupon=[MCDMyEnabled containsIndex:17];
         UIView *snap=[table resizableSnapshotViewFromRect:body afterScreenUpdates:NO withCapInsets:UIEdgeInsetsZero];
+        MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;
         if(snap){snap.userInteractionEnabled=NO;MCDMineSnapshot=snap;MCDMineSnapshotTable=table;}
         MCDMineShieldDrop(1);return;
     }
@@ -180,6 +204,15 @@ static void MCDMineShieldReset(void){
 }
 @end
 static void MCDMineShieldBegin(UITableView *table,BOOL reload){
+    BOOL hidesCoupon=[MCDMyEnabled containsIndex:17];
+    // A native reload may insert/reorder the live coupon row. Never
+    // reuse a previously clipped viewport when promotions are visible.
+    if(reload&&!hidesCoupon){
+        if(MCDMineShieldTable==table)MCDMineShieldDrop(5);
+        if(MCDMineSnapshotTable==table){MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;}
+        if(MCDMineVerifiedTable==table){MCDMineVerifiedTable=nil;MCDMineVerifiedBounds=CGRectZero;MCDMineVerifiedBody=CGRectZero;}
+        return;
+    }
     if(MCDMineShield||(!reload&&MCDMineVisitShielded)||!table||!table.superview||!MCDMyEnabled.count||
        !MCDMineVisualContext(table.window,table)||UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return;
     CFTimeInterval now=CACurrentMediaTime();
@@ -189,14 +222,16 @@ static void MCDMineShieldBegin(UITableView *table,BOOL reload){
     // Native reload hooks can run inside a UIKit update. Do not query row
     // paths or visible cells there; reuse only a previously verified exact
     // viewport on the same table. The display link revalidates subsequently.
-    CGRect body=reload?(MCDMineVerifiedTable==table&&CGRectEqualToRect(MCDMineVerifiedBounds,table.bounds)?MCDMineVerifiedBody:CGRectZero):MCDMineBodyRect(table,&profile);
+    CGRect body=reload?(MCDMineVerifiedTable==table&&CGRectEqualToRect(MCDMineVerifiedBounds,table.bounds)&&MCDMineVerifiedHidesCoupon==hidesCoupon?MCDMineVerifiedBody:CGRectZero):MCDMineBodyRect(table,&profile);
     if(CGRectIsEmpty(body)){MCDLogRecord(@"mine_body_cover_skip",table,reload?3:1,0,0,YES);return;}
     CGRect frame=[table convertRect:body toView:table.superview];
     if(CGRectGetWidth(frame)<50||CGRectGetHeight(frame)<50)return;
     MCDLogRecord(@"mine_body_clip",profile?:table,profile?(NSInteger)llround(CGRectGetHeight(profile.bounds)):0,(NSInteger)llround(CGRectGetMinY(body)-CGRectGetMinY(table.bounds)),(NSInteger)llround(CGRectGetHeight(body)),NO);
     MCDLab55Surface *cover=[[MCDLab55Surface alloc] initWithFrame:frame];
     cover.backgroundColor=UIColor.systemGroupedBackgroundColor;cover.opaque=YES;cover.accessibilityElementsHidden=YES;
-    if(MCDMineSnapshot&&MCDMineSnapshotTable==table&&CGSizeEqualToSize(MCDMineSnapshot.bounds.size,frame.size)){
+    if(MCDMineSnapshot&&MCDMineSnapshotTable==table&&MCDMineVerifiedHidesCoupon==hidesCoupon&&
+       CGRectEqualToRect(MCDMineVerifiedBounds,table.bounds)&&CGRectEqualToRect(MCDMineVerifiedBody,body)&&
+       CGSizeEqualToSize(MCDMineSnapshot.bounds.size,frame.size)){
         MCDMineSnapshot.frame=cover.bounds;MCDMineSnapshot.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         [cover addSubview:MCDMineSnapshot];MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;
     }

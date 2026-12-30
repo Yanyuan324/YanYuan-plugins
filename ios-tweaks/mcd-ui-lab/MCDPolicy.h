@@ -5,6 +5,20 @@
 #include <string.h>
 #include <math.h>
 
+// The promotion carousel can show two dates after midnight or all three.
+enum { MCD_COUPON_TODAY=1u, MCD_COUPON_TOMORROW=2u, MCD_COUPON_AFTER_TOMORROW=4u };
+static inline bool mcd_coupon_dates_match(unsigned mask) {
+    return mask==(MCD_COUPON_TODAY|MCD_COUPON_TOMORROW)||
+           mask==(MCD_COUPON_TODAY|MCD_COUPON_TOMORROW|MCD_COUPON_AFTER_TOMORROW);
+}
+// Only a proven, adjacent native coupon row can extend the Mine header
+// exclusion. The caller separately verifies exact row/control geometry.
+static inline double mcd_mine_visible_coupon_cut(double profileEnd,double couponStart,double couponEnd,double scale) {
+    if(!isfinite(profileEnd)||!isfinite(couponStart)||!isfinite(couponEnd)||!isfinite(scale)||
+       scale<0.55||scale>1.5||fabs(couponStart-profileEnd)>20*scale||couponEnd<=couponStart)return NAN;
+    return couponEnd+32*scale;
+}
+
 typedef enum { MCD_UNKNOWN, MCD_HOME, MCD_MINE, MCD_DRAW, MCD_GOLD, MCD_MALL } MCDTabKind;
 static inline MCDTabKind mcd_tab_kind(const char *title) {
     if (!title) return MCD_UNKNOWN;

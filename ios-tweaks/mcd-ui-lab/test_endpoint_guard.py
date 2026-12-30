@@ -607,7 +607,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 61" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 62" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -894,3 +894,16 @@ ordered(transition_completion,'BOOL cancelled=ctx.isCancelled;','dispatch_async(
 assert 'ctx' not in transition_completion.split('dispatch_async(dispatch_get_main_queue()',1)[1]
 assert 'root_return_cancelled' in transition_completion
 print('V61 transition completion captures only cancellation value before dispatch passed')
+
+# V62: date recognition accepts the two verified combinations, and the
+# visible coupon row is excluded from the opaque Mine body shield.
+coupon_labels=main.split("static BOOL MCDCouponHasLabels(",1)[1].split("\n}",1)[0]
+assert "labels.count==3" not in coupon_labels
+assert all(x in coupon_labels for x in ("MCD_COUPON_TODAY","MCD_COUPON_TOMORROW","MCD_COUPON_AFTER_TOMORROW","budget&&mcd_coupon_dates_match(dateMask)"))
+ordered(body,"if(![MCDMyEnabled containsIndex:17])","MCDMyCouponShape(table.window,cell)","if(coupon)return CGRectZero","if(!coupon)return CGRectZero","mcd_mine_visible_coupon_cut","if(!isfinite(couponCut))return CGRectZero","cut=MAX(cut,couponCut)")
+shield_begin=presentation.split("static void MCDMineShieldBegin(",1)[1].split("\n}",1)[0]
+ordered(shield_begin,"if(reload&&!hidesCoupon)","if(MCDMineShieldTable==table)MCDMineShieldDrop(5);","return;","CGRect body=reload?")
+assert "MCDMineVerifiedHidesCoupon==hidesCoupon" in shield_begin
+assert "CGRectEqualToRect(MCDMineVerifiedBody,body)" in shield_begin
+assert "if(![MCDMyEnabled containsIndex:17]){MCDMineShieldDrop(5);return;}" in presentation
+print("V62 two/three-date coupon guard, live safe body clip and reload-safe shield passed")

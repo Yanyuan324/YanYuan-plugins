@@ -2,6 +2,15 @@
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
+    for(unsigned dates=0;dates<16;++dates)
+        assert(mcd_coupon_dates_match(dates)==(dates==3||dates==7));
+    assert(mcd_mine_visible_coupon_cut(127,127,267,1)==299);
+    assert(mcd_mine_visible_coupon_cut(127,137,277,1)==309);
+    assert(mcd_mine_visible_coupon_cut(127,127,267,0.8)==267+32*0.8);
+    assert(isnan(mcd_mine_visible_coupon_cut(127,180,320,1)));
+    assert(isnan(mcd_mine_visible_coupon_cut(127,127,127,1)));
+    assert(isnan(mcd_mine_visible_coupon_cut(127,127,267,0)));
+    assert(isnan(mcd_mine_visible_coupon_cut(NAN,127,267,1)));
     assert(mcd_tab_kind("首页")==MCD_HOME);
     assert(mcd_tab_kind("我的")==MCD_MINE);
     assert(mcd_tab_kind("积分抽奖")==MCD_DRAW);

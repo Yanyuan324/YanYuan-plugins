@@ -1340,7 +1340,11 @@ static void MCDCouponLabels(UIView *v,NSMutableSet<NSString *> *labels,NSUIntege
 static BOOL MCDCouponHasLabels(UITableViewCell *cell) {
     if(!cell)return NO;
     NSMutableSet *labels=[NSMutableSet set];NSUInteger budget=150;
-    MCDCouponLabels(cell.contentView,labels,0,&budget);return budget&&labels.count==3;
+    MCDCouponLabels(cell.contentView,labels,0,&budget);
+    const unsigned dateMask=([labels containsObject:@"今日可用"]?MCD_COUPON_TODAY:0u)|
+                            ([labels containsObject:@"明天"]?MCD_COUPON_TOMORROW:0u)|
+                            ([labels containsObject:@"后天"]?MCD_COUPON_AFTER_TOMORROW:0u);
+    return budget&&mcd_coupon_dates_match(dateMask);
 }
 static BOOL MCDMyCouponShape(UIWindow *w,UITableViewCell *cell) {
     if(!w||!cell||!MCDCouponHasLabels(cell))return NO;

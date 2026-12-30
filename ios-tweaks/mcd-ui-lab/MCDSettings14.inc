@@ -75,7 +75,7 @@ static void MCDResetAll(void){
         case 2:return @"隐藏奖品和钱包、保留徽章时，徽章自动铺满整行。";
         case 3:return @"开启开关隐藏对应入口，不会删除数据。";
         case 4:return @"开屏与首页弹窗过滤在新请求生效；热门活动可能包含优惠入口。";
-        case 5:return @"麦当劳 UI 实验 61 · 返回回调稳定性";
+        case 5:return @"麦当劳 UI 实验 62 · 优惠活动显示修复";
         default:return nil;
     }
 }
