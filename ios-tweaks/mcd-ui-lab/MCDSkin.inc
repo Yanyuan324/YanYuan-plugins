@@ -512,13 +512,14 @@ static char MCD58HeaderKey;
 static NSHashTable<UIView *> *MCD58HeaderViews;
 static __weak UIViewController *MCDSkinContrastRoot;
 static UIColor *MCDSkinDarkText(void){return [UIColor colorWithWhite:0.10 alpha:1];}
+static BOOL MCD60ImageRole(NSInteger role){return role==3||role==4;}
 static BOOL MCDSkinContrastEnabled(void){return MCDClassicHeaderEnabled||(MCDSkinEnabled&&MCDSkinUseWholeArt);}
 static BOOL MCD58HeaderOwned(UIView *v,MCD58HeaderLock *lock){
     if(!lock||!MCDSkinContrastEnabled()||MCDSkinCapturePending||!lock.root||!lock.hero||
        MCDSkinHeader.superview!=lock.hero||!MCDInside(v,lock.hero)||!MCDInside(lock.hero,lock.root.viewIfLoaded))return NO;
     CGRect r=[v convertRect:v.bounds toView:lock.hero];CGFloat scale=lock.hero.bounds.size.width/440.0;
     if(scale<=0)return NO;CGFloat x=CGRectGetMinX(r)/scale,y=CGRectGetMidY(r)/scale;
-    return y>=34&&y<=124&&(lock.role==1?x>=0&&x<145:(lock.role==4?x>=30&&x<295:x>=250&&x<415));
+    return y>=34&&y<=124&&(lock.role==1?x>=0&&x<145:((lock.role==4||lock.role==5)?x>=30&&x<295:x>=250&&x<415));
 
 }
 static NSAttributedString *MCD58DarkAttributed(NSAttributedString *value){
@@ -534,7 +535,7 @@ static void MCD58Release(UIView *v){
     MCD58HeaderLock *s=objc_getAssociatedObject(v,&MCD58HeaderKey);if(!s)return;
     if(object_getClass(v)==s.scopedClass){
         object_setClass(v,s.originalClass);
-        if(s.role>=3){UIImageView *icon=(UIImageView *)v;icon.image=s.nativeImage;icon.tintColor=s.nativeTint;}
+        if(MCD60ImageRole(s.role)){UIImageView *icon=(UIImageView *)v;icon.image=s.nativeImage;icon.tintColor=s.nativeTint;}
         else{UILabel *label=(UILabel *)v;
             if(s.nativeAttributed&&[s.nativeAttributed.string isEqual:label.text])label.attributedText=s.nativeAttributed;
             label.textColor=s.nativeColor;
@@ -550,7 +551,7 @@ static void MCDSkinRestoreContrast(void){
 }
 static BOOL MCD58CoinImageSafe(UIImage *image){
     if(!image)return NO;
-    if(image.renderingMode==UIImageRenderingModeAlwaysTemplate)return YES;
+    if(image.renderingMode==UIImageRenderingModeAlwaysTemplate||image.isSymbolImage)return YES;
     CGImageRef cg=image.CGImage;if(!cg)return NO;
     unsigned char px[8*8*4]={0};CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
     CGContextRef c=CGBitmapContextCreate(px,8,8,8,8*4,space,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
@@ -621,7 +622,7 @@ static BOOL MCD58Lock(UIView *v,UIView *hero,UIViewController *root,NSInteger ro
         // A native direct ivar change or a color supplied while the view had
         // zero geometry can bypass a setter. Correct only a real mismatch.
         BOOL repair=NO;s.writing=YES;[CATransaction begin];[CATransaction setDisableActions:YES];
-        if(role>=3){
+        if(MCD60ImageRole(role)){
             UIImageView *icon=(UIImageView *)v;UIImage *image=icon.image;
             if(MCD58CoinImageSafe(image)&&image.renderingMode!=UIImageRenderingModeAlwaysTemplate){s.nativeImage=image;icon.image=[image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];repair=YES;}
             if(![icon.tintColor isEqual:MCDSkinDarkText()]){s.nativeTint=icon.tintColor;icon.tintColor=MCDSkinDarkText();repair=YES;}
@@ -637,33 +638,35 @@ static BOOL MCD58Lock(UIView *v,UIView *hero,UIViewController *root,NSInteger ro
     Class base=object_getClass(v); NSString *name=NSStringFromClass(base);
     // Fail open for pre-existing dynamic/KVO subclasses.
     if([name hasPrefix:@"NSKVONotifying_"]||[name hasPrefix:@"MCD58Header_"])return NO;
-    if(base!=(role>=3?UIImageView.class:UILabel.class)&&MCDExactAppClass(name,role>=3?UIImageView.class:UILabel.class)!=base)return NO;
-    Class scoped=MCD58HeaderSubclass(base,role>=3);if(!scoped)return NO;
+    if(base!=(MCD60ImageRole(role)?UIImageView.class:UILabel.class)&&MCDExactAppClass(name,MCD60ImageRole(role)?UIImageView.class:UILabel.class)!=base)return NO;
+    Class scoped=MCD58HeaderSubclass(base,MCD60ImageRole(role));if(!scoped)return NO;
     s=[MCD58HeaderLock new];s.hero=hero;s.root=root;s.originalClass=base;s.scopedClass=scoped;s.role=role;s.writing=YES;
-    if(role>=3){UIImageView *icon=(UIImageView *)v;s.nativeImage=icon.image;s.nativeTint=icon.tintColor;}
+    if(MCD60ImageRole(role)){UIImageView *icon=(UIImageView *)v;s.nativeImage=icon.image;s.nativeTint=icon.tintColor;}
     else {UILabel *label=(UILabel *)v;s.nativeColor=label.textColor;s.nativeAttributed=label.attributedText;}
     objc_setAssociatedObject(v,&MCD58HeaderKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     object_setClass(v,scoped);
     [CATransaction begin];[CATransaction setDisableActions:YES];
-    if(role>=3){UIImageView *icon=(UIImageView *)v;icon.image=[s.nativeImage imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];icon.tintColor=MCDSkinDarkText();}
+    if(MCD60ImageRole(role)){UIImageView *icon=(UIImageView *)v;icon.image=[s.nativeImage imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];icon.tintColor=MCDSkinDarkText();}
     else {UILabel *label=(UILabel *)v;if(s.nativeAttributed.length)label.attributedText=MCD58DarkAttributed(s.nativeAttributed);label.textColor=MCDSkinDarkText();}
     [CATransaction commit];s.writing=NO;
     if(!MCD58HeaderViews)MCD58HeaderViews=[NSHashTable weakObjectsHashTable];[MCD58HeaderViews addObject:v];
     MCDLogRecord(@"skin_header_lock",v,role,0,0,NO);return YES;
 }
-static void MCDSkinHeaderLabels(UIView *v,UIWindow *w,CGRect hero,CGFloat scale,NSMutableArray *restaurants,NSMutableArray *points,NSMutableArray *icons,NSUInteger depth,NSUInteger *budget){
+static void MCDSkinHeaderLabels(UIView *v,UIWindow *w,CGRect hero,CGFloat scale,NSMutableArray *restaurants,NSMutableArray *points,NSMutableArray *icons,NSMutableArray *glyphs,NSUInteger depth,NSUInteger *budget){
     if(!v||!(*budget)||depth>22||!MCDLive(v,w)||MCDSkipText(v))return;--*budget;
     CGRect f=MCDRect(v,w);CGFloat y=(CGRectGetMidY(f)-CGRectGetMinY(hero))/scale;
-    if(y>=42&&y<=115&&f.size.height>=10*scale&&f.size.height<=38*scale){
+    if(y>=42&&y<=115&&f.size.height>=4*scale&&f.size.height<=38*scale){
         CGFloat x=(CGRectGetMinX(f)-CGRectGetMinX(hero))/scale;
         if([v isKindOfClass:UILabel.class]){
             UILabel *label=(UILabel *)v;NSString *title=label.text?:@"";
             if(x>=5&&x<135&&f.size.width>=50*scale&&f.size.width<=270*scale&&([title hasSuffix:@"餐厅"]||[title isEqualToString:@"请选择餐厅"]))[restaurants addObject:label];
             if(x>=275&&x<410&&f.size.width>=8*scale&&f.size.width<=100*scale&&[title rangeOfString:@"^[0-9]+([.,][0-9]+)?$" options:NSRegularExpressionSearch].location!=NSNotFound)[points addObject:label];
-        }else if([v isKindOfClass:UIImageView.class]&&x>=30&&x<405&&f.size.width>=8*scale&&f.size.width<=28*scale&&f.size.height<=28*scale&&MCD58CoinImageSafe(((UIImageView *)v).image))
+            if(x>=30&&x<295&&f.size.width<=28*scale&&f.size.height<=28*scale&&
+               [@[@"⇄",@"⇆",@"⇌",@"↔",@"↔︎",@"↔️",@"⇋",@"⟷"] containsObject:title])[glyphs addObject:label];
+        }else if([v isKindOfClass:UIImageView.class]&&x>=30&&x<405&&f.size.width>=4*scale&&f.size.width<=28*scale&&f.size.height<=28*scale&&MCD58CoinImageSafe(((UIImageView *)v).image))
             [icons addObject:v];
     }
-    for(UIView *child in v.subviews)MCDSkinHeaderLabels(child,w,hero,scale,restaurants,points,icons,depth+1,budget);
+    for(UIView *child in v.subviews)MCDSkinHeaderLabels(child,w,hero,scale,restaurants,points,icons,glyphs,depth+1,budget);
 }
 static UIImageView *MCD58Coin(NSArray<UIImageView *> *icons,UILabel *points,UIWindow *w,CGFloat scale){
     if(!points)return nil;CGRect p=MCDRect(points,w);NSMutableArray *matches=[NSMutableArray array];
@@ -674,10 +677,10 @@ static UIImageView *MCD58Coin(NSArray<UIImageView *> *icons,UILabel *points,UIWi
     }
     return matches.count==1?matches.firstObject:nil;
 }
-static UIImageView *MCD59RestaurantArrow(NSArray<UIImageView *> *icons,UILabel *restaurant,UIWindow *w,CGFloat scale){
+static UIView *MCD59RestaurantArrow(NSArray<UIView *> *icons,UILabel *restaurant,UIWindow *w,CGFloat scale){
     if(!restaurant)return nil;CGRect p=MCDRect(restaurant,w);NSMutableArray *matches=[NSMutableArray array];
-    for(UIImageView *v in icons){CGRect f=MCDRect(v,w);CGFloat gap=(CGRectGetMinX(f)-CGRectGetMaxX(p))/scale;
-        if(gap>=-2&&gap<=18&&fabs(CGRectGetMidY(f)-CGRectGetMidY(p))<=6*scale&&
+    for(UIView *v in icons){CGRect f=MCDRect(v,w);CGFloat gap=(CGRectGetMinX(f)-CGRectGetMaxX(p))/scale;
+        if(gap>=-3&&gap<=20&&fabs(CGRectGetMidY(f)-CGRectGetMidY(p))<=7*scale&&
            CGRectGetMinX(f)<CGRectGetWidth(w.bounds)*0.67)[matches addObject:v];}
     return matches.count==1?matches.firstObject:nil;
 }
@@ -687,22 +690,25 @@ static void MCDSkinApplyContrast(UIWindow *w,UIViewController *root){
        !MCDSafeEndpointRoot(w,root)||MCDSafeEndpointRoot(w,root).selectedIndex!=0||!MCDInside(MCDSkinHeader,root.viewIfLoaded))return;
     UIView *hero=MCDSkinHeader.superview;CGRect frame=MCDRect(hero,w);CGFloat scale=frame.size.width/440.0;
     if(scale<=0||fabs(frame.size.width-w.bounds.size.width)>6)return;
-    NSMutableArray *restaurants=[NSMutableArray array],*points=[NSMutableArray array],*icons=[NSMutableArray array];NSUInteger budget=1400;
-    MCDSkinHeaderLabels(hero,w,frame,scale,restaurants,points,icons,0,&budget);if(!budget)return;
+    NSMutableArray *restaurants=[NSMutableArray array],*points=[NSMutableArray array],*icons=[NSMutableArray array],*glyphs=[NSMutableArray array];NSUInteger budget=1400;
+    MCDSkinHeaderLabels(hero,w,frame,scale,restaurants,points,icons,glyphs,0,&budget);if(!budget)return;
     UILabel *restaurant=restaurants.count==1?restaurants.firstObject:nil,*point=points.count==1?points.firstObject:nil;
     UIImageView *coin=MCD58Coin(icons,point,w,scale);
-    UIImageView *arrow=MCD59RestaurantArrow(icons,restaurant,w,scale);
+    NSMutableArray *arrowCandidates=[[icons arrayByAddingObjectsFromArray:glyphs] mutableCopy];if(coin)[arrowCandidates removeObjectIdenticalTo:coin];
+    UIView *arrow=MCD59RestaurantArrow(arrowCandidates,restaurant,w,scale);
+    UIView *arrowImage=[arrow isKindOfClass:UIImageView.class]?arrow:nil,*arrowLabel=[arrow isKindOfClass:UILabel.class]?arrow:nil;
     // Keep an owned control across temporary nil candidates. Only replace on a
     // positively identified different object or actual ownership change.
-    NSArray *targets=@[restaurant?:NSNull.null,point?:NSNull.null,coin?:NSNull.null,arrow?:NSNull.null];
+    NSArray *targets=@[restaurant?:NSNull.null,point?:NSNull.null,coin?:NSNull.null,arrowImage?:NSNull.null,arrowLabel?:NSNull.null];
     for(UIView *old in MCD58HeaderViews.allObjects){MCD58HeaderLock *s=objc_getAssociatedObject(old,&MCD58HeaderKey);
-        id candidate=(s.role>=1&&s.role<=4)?targets[s.role-1]:NSNull.null;
+        id candidate=(s.role>=1&&s.role<=5)?targets[s.role-1]:NSNull.null;
         if(!MCD58HeaderOwned(old,s)||(candidate!=NSNull.null&&candidate!=old))MCD58Release(old);
     }
-    NSUInteger locked=0;for(NSUInteger i=0;i<4;i++)if(targets[i]!=NSNull.null&&MCD58Lock(targets[i],hero,root,i+1))locked|=1U<<i;
+    NSUInteger locked=0;for(NSUInteger i=0;i<5;i++)if(targets[i]!=NSNull.null&&MCD58Lock(targets[i],hero,root,i+1))locked|=1U<<i;
     MCDLogRecord(@"skin_header_contrast",hero,restaurants.count,points.count,locked,YES);
     MCDLogRecord(@"skin_coin_match",point,icons.count,coin!=nil,(locked&4)!=0,YES);
-    MCDLogRecord(@"skin_arrow_match",restaurant,icons.count,arrow!=nil,(locked&8)!=0,YES);
+    MCDLogRecord(@"skin_arrow_match",restaurant,arrowCandidates.count,arrow!=nil,(locked&24)!=0,YES);
+    MCDLogRecord(@"skin_arrow_candidates",hero,icons.count,glyphs.count,restaurants.count,YES);
     if(MCDSkinContrastRoot!=root){
         MCDSkinContrastRoot=root;
         static BOOL installed=NO;Class cls=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class);

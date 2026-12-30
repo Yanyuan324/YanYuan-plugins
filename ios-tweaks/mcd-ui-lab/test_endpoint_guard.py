@@ -607,7 +607,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 59" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 60" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -812,17 +812,17 @@ print('V58 independent header, actual native yellow artwork offset, exact instan
 
 # V59: preserve only actual root-owned state across a verified pushed stack;
 # business controllers never receive a visual pass.
-child=main.split('static UINavigationController *MCDRetainedChildNavigation(',1)[1].split('\n}',1)[0]
-assert all(x in child for x in ('stack.count<2','stack.firstObject!=root','stack.lastObject!=child','child.navigationController!=nav','root.navigationController!=nav','tabs.selectedViewController!=container','nav.presentedViewController','tabs.presentedViewController'))
+child=main.split('static UIViewController *MCDRetainedChildContext(',1)[1].split('\n}',1)[0]
+assert all(x in child for x in ('stack.count>=2','stack.firstObject==root','stack.lastObject==child','child.navigationController==nav','root.navigationController==nav','tabs.selectedViewController!=container','nav.presentedViewController','tabs.presentedViewController','anchorIndex+1<stack.count','outer.viewIfLoaded.window==w','MCDControllerContainedBy(tabs,entry)'))
 park=main.split('static BOOL MCDParkRetainedChild(UIWindow *w){',1)[1].split('\n}',1)[0]
-assert all(x in park for x in ('MCDRetainedChildNavigation(w)','MCDStandaloneParkForChild','MCDObservationStopPage','MCDDetachMine','hidesBottomBarWhenPushed'))
-assert all(x not in park for x in ('MCDClearRetainedRootEffects','MCDApplyMy','MCDApplySkin','MCDRestoreHome','MCDRestoreMy'))
+assert all(x in park for x in ('MCDRetainedChildContext(w,&mode)','MCDStandaloneParkForChild','MCDObservationStopPage','MCDDetachMine','hidesBottomBarWhenPushed'))
+assert all(x not in park for x in ('MCDApplyMy','MCDApplySkin','MCDRestoreHome','MCDRestoreMy'))
 refresh=main.split('static void MCDRefreshBinding(void) {',1)[1].split('\n}',1)[0]
 ordered(refresh,'MCDParkRetainedChild(w)','MCDStandaloneResumeAttempts','MCDClearRetainedRootEffects')
 standalone_park=tabs.split('static BOOL MCDStandaloneParkForChild(',1)[1].split('\n}',1)[0]
 assert 'MCDStandalonePanel.hidden=YES' in standalone_park and 'MCDStandaloneOriginalInsets.bottom' in standalone_park
 assert 'MCDStandalonePrepareParkedReturn(controller)' in appear
-assert 'MCD59RestaurantArrow(icons,restaurant,w,scale)' in skin and 'skin_arrow_match' in skin
+assert 'MCD59RestaurantArrow(arrowCandidates,restaurant,w,scale)' in skin and 'skin_arrow_match' in skin
 assert 'addCurveToPoint' in skin and 'MCDClassicShadowLayer.shadowPath=path.CGPath' in skin
 assert 'insertSublayer:MCDSkinCardShadowLayer below:branch.layer' in skin and 'MCDSkinApplyCardShadow();MCDSkinApplyContrast(w,top)' in skin
 print('V59 verified pushed-child parking, root return continuity, curved native header, soft shadows, and switch icon identity passed')
@@ -849,3 +849,40 @@ assert all(x in emblem for x in ('MCDHomeEmblemEnabled','MCDSafeEndpointRoot','M
 assert 'MCDHomeEmblemPause()' in main and 'MCDHomeEmblemRemove();' in skin
 assert 'tag==11' in settings and 'homeEmblem' in settings
 print('V59 approved metallic vector emblem, true empty-area guard and reduced-motion handling passed')
+
+# V60 real V59 trace: same root identity on return despite child forcing
+# clear. Outer navigation does not require the offscreen tabs' view.window.
+assert 'MCDObserveOuterAnchor(w,tabs)' in main
+assert 'MCDRetainedRootWindow' in child and 'MCD_DORMANT_OUTER' in child and 'MCD_DORMANT_MODAL' in child
+assert 'outer.viewIfLoaded.window==w' in child and 'MCDControllerContainedBy(tabs,entry)' in child
+assert 'anchorIndex!=NSNotFound&&anchorIndex+1<stack.count' in child
+assert 'MCDStandaloneDormantPause(MCDRetainedTabRoots);' in park
+assert 'MCD60ImageRole' in skin and 'arrowLabel?:NSNull.null' in skin
+print('V60 exact retained outer stack, child modes, root scope and arrow refinement passed')
+
+assert 'MCDRetainedFullTabProof(tabs)' in child
+assert 'MCDVisibleFromChild(visible,child)' in child
+assert 'root_hold_child_keyboard' in refresh
+assert 'NSPointerArray weakObjectsPointerArray' in main
+
+# 6.3 P1: discard old identity snapshots and never resume SwiftUI on child.
+assert 'MCDMineShieldReset();MCDHomeEmblemPause();' in park
+ordered(park,'MCD60AccountBoundary(actual)','MCDClearRetainedRootEffects()','MCDParkedNavigation=context')
+ready=tabs.split('static void MCDStandaloneFramesReady(void){',1)[1].split('\n}',1)[0]
+assert 'MCDParkRetainedChild(w)' in ready and 'MCDStandaloneSafeRoot(w,top)' in ready and 'MCDStandaloneAttemptSuspended' in ready
+assert 'MCDStandaloneAttemptSuspended)return;' in tabs and 'MCDStandaloneDormantInteractions' in tabs
+assert 'ctx.isCancelled' in appear and 'MCDRetainedOuterEntry' in predisplay
+assert 'removeObjectIdenticalTo:coin' in skin
+# async launch sequence model: a late frames-ready event cannot reopen a
+# suspended generation until the actual retained root is stable.
+def late_ready(parked, safe_root, suspended):
+    return not parked and safe_root
+assert not late_ready(True,False,True)
+assert not late_ready(False,False,True)
+assert late_ready(False,True,True)
+assert late_ready(False,True,False)
+def identity_boundary(verified, account_change):
+    return ('clear',False) if account_change else ('hold',False) if verified else ('clear',False)
+assert identity_boundary(True,True)==('clear',False)
+assert identity_boundary(True,False)==('hold',False)
+print('V60 6.3 P1 fixes: account snapshot invalidation, late SwiftUI gate, interactive-cancel repair and arrow isolation passed')

@@ -2823,9 +2823,56 @@ static void MCDObservationMaybeStart(UIWindow *w,UIViewController *root){
     // tick is the external stable stage.
     if(!MCDRootLayoutBusy)MCDObservationTick(page,generation,link);
 }
-static __weak UINavigationController *MCDParkedNavigation;
+static __weak UIViewController *MCDParkedNavigation;
+static __weak UINavigationController *MCDRetainedOuterNav;
+static __weak UIViewController *MCDRetainedOuterEntry;
+static __weak UIWindow *MCDRetainedRootWindow;
+static NSPointerArray *MCDRetainedControllerProof,*MCDRetainedItemProof;
+typedef NS_ENUM(NSUInteger,MCDDormantMode){MCD_DORMANT_NONE=0,MCD_DORMANT_INNER=1,MCD_DORMANT_OUTER=2,MCD_DORMANT_MODAL=3};
+static MCDDormantMode MCDParkedMode=MCD_DORMANT_NONE;
+static BOOL MCDRetainedFullTabProof(UITabBarController *tabs){
+    NSArray<UIViewController *> *controllers=tabs.viewControllers;
+    if(!MCDRetainedControllerProof||!MCDRetainedItemProof||
+       MCDRetainedControllerProof.count!=controllers.count||MCDRetainedItemProof.count!=controllers.count)return NO;
+    for(NSUInteger i=0;i<controllers.count;i++){
+        UIViewController *vc=controllers[i];
+        if([MCDRetainedControllerProof pointerAtIndex:i]!=(__bridge void *)vc||
+           [MCDRetainedItemProof pointerAtIndex:i]!=(__bridge void *)vc.tabBarItem)return NO;
+    }
+    return YES;
+}
+static void MCDObserveOuterAnchor(UIWindow *w,UITabBarController *tabs){
+    if(!w||!tabs||tabs.viewIfLoaded.window!=w)return;
+    if(!MCDRetainedFullTabProof(tabs)){
+        MCDRetainedControllerProof=[NSPointerArray weakObjectsPointerArray];MCDRetainedItemProof=[NSPointerArray weakObjectsPointerArray];
+        for(UIViewController *vc in tabs.viewControllers){
+            [MCDRetainedControllerProof addPointer:(__bridge void *)vc];
+            [MCDRetainedItemProof addPointer:(__bridge void *)vc.tabBarItem];
+        }
+    }
+    UINavigationController *nav=nil;UIViewController *anchor=nil;
+    // Resolve the exact direct entry in an outer native navigation stack
+    // while the verified tabs are actually visible. Never guess from a
+    // controller class name or search the app's entire hierarchy.
+    for(UIViewController *entry=tabs;entry&&entry.parentViewController;entry=entry.parentViewController){
+        if([entry.parentViewController isKindOfClass:UINavigationController.class]){
+            UINavigationController *candidate=(UINavigationController *)entry.parentViewController;
+            if(candidate.topViewController==entry&&[candidate.viewControllers containsObject:entry]&&candidate.viewIfLoaded.window==w){
+                nav=candidate;anchor=entry;break;
+            }
+        }
+    }
+    if(!nav){
+        UINavigationController *candidate=tabs.navigationController;
+        if(candidate&&candidate.topViewController==tabs&&[candidate.viewControllers containsObject:tabs]&&candidate.viewIfLoaded.window==w){nav=candidate;anchor=tabs;}
+    }
+    if(nav!=MCDRetainedOuterNav||anchor!=MCDRetainedOuterEntry||w!=MCDRetainedRootWindow){
+        MCDRetainedOuterNav=nav;MCDRetainedOuterEntry=anchor;MCDRetainedRootWindow=w;
+        MCDLogRecord(@"root_outer_anchor",nav,nav.viewControllers.count,anchor?(NSInteger)[nav.viewControllers indexOfObjectIdenticalTo:anchor]:-1,nav!=nil,NO);
+    }
+}
 static void MCDClearRetainedRootEffects(void){
-    MCDParkedNavigation=nil;
+    MCDParkedNavigation=nil;MCDParkedMode=MCD_DORMANT_NONE;MCDRetainedOuterNav=nil;MCDRetainedOuterEntry=nil;MCDRetainedRootWindow=nil;MCDRetainedControllerProof=nil;MCDRetainedItemProof=nil;
     MCDMineShieldReset();
     if(MCDRetainedTabRoots)MCDLogRecord(@"root_effects_clear",MCDRetainedTabRoots,MCDMarketingApplied,WideCards!=nil,MCDSkinPairLayer!=nil,NO);
     MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_IDENTITY);
@@ -2849,9 +2896,28 @@ static BOOL MCDRetainedTransitionIdentity(UIWindow *w){
 // A selected endpoint's original UINavigationController can temporarily
 // display a pushed business controller. Keep root-owned UI state dormant;
 // require exact tab/container/root identities and a real navigation stack.
-static UINavigationController *MCDRetainedChildNavigation(UIWindow *w){
+static BOOL MCDControllerContainedBy(UIViewController *child,UIViewController *ancestor){
+    for(NSUInteger i=0;child&&i<20;i++,child=child.parentViewController)if(child==ancestor)return YES;
+    return NO;
+}
+static BOOL MCDVisibleFromChild(UIViewController *visible,UIViewController *child){
+    if(!visible||!child)return NO;
+    // Parent and presenting links only, bounded; no speculative controller
+    // lookup or view attachment. Nested business presentation is covered by
+    // the same verified child and does not own the retained tab UI.
+    for(NSUInteger hops=0;visible&&hops<16;hops++){
+        if(MCDControllerContainedBy(visible,child))return YES;
+        UIViewController *presenter=nil;
+        for(UIViewController *c=visible;c;c=c.parentViewController)if(c.presentingViewController){presenter=c.presentingViewController;break;}
+        if(!presenter||presenter==visible)return NO;visible=presenter;
+    }
+    return NO;
+}
+static UIViewController *MCDRetainedChildContext(UIWindow *w,MCDDormantMode *mode){
+    if(mode)*mode=MCD_DORMANT_NONE;
     UITabBarController *tabs=MCDRetainedTabRoots;
-    if(!w||(!w.isKeyWindow&&!MCDKeyboard)||!tabs||tabs.viewIfLoaded.window!=w||MCDArmed||MCDMenuPending||
+    if(!w||w!=MCDRetainedRootWindow||w.hidden||w.windowLevel!=UIWindowLevelNormal||
+       w.windowScene.activationState!=UISceneActivationStateForegroundActive||(!w.isKeyWindow&&!MCDKeyboard)||!tabs||!MCDRetainedFullTabProof(tabs)||MCDArmed||MCDMenuPending||
        MCDSettings.presentingViewController||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
        UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return nil;
     NSUInteger n=tabs.viewControllers.count,i=tabs.selectedIndex;
@@ -2860,35 +2926,100 @@ static UINavigationController *MCDRetainedChildNavigation(UIWindow *w){
        MCDFirstTabRoot(MCDRetainedMineContainer)!=MCDRetainedMineRoot)return nil;
     UIViewController *root=i==0?MCDRetainedHomeRoot:MCDRetainedMineRoot;
     UIViewController *container=i==0?MCDRetainedHomeContainer:MCDRetainedMineContainer;
-    if(!root||MCDSensitiveController(root)||tabs.selectedViewController!=container||
-       ![container isKindOfClass:UINavigationController.class])return nil;
-    UINavigationController *nav=(UINavigationController *)container;
-    NSArray<UIViewController *> *stack=nav.viewControllers;UIViewController *child=nav.topViewController;
-    if(stack.count<2||stack.firstObject!=root||stack.lastObject!=child||child==root||
-       child.navigationController!=nav||root.navigationController!=nav||nav.presentedViewController||tabs.presentedViewController)return nil;
+    if(!root||MCDSensitiveController(root)||tabs.selectedViewController!=container)return nil;
     UIViewController *visible=MCDTop(w.rootViewController);
-    if(visible!=child&&!(visible==root&&nav.transitionCoordinator))return nil;
-    if(child.presentedViewController)return nil;
-    return nav;
+    // First check the outer stack, which can cover the entire retained tab
+    // controller. Offscreen tabs legitimately have view.window == nil.
+    UINavigationController *outer=MCDRetainedOuterNav;UIViewController *entry=MCDRetainedOuterEntry;
+    if(outer&&entry&&outer.viewIfLoaded.window==w&&MCDControllerContainedBy(tabs,entry)&&!outer.presentedViewController){
+        NSArray<UIViewController *> *stack=outer.viewControllers;
+        NSUInteger anchorIndex=[stack indexOfObjectIdenticalTo:entry];UIViewController *child=outer.topViewController;
+        if(anchorIndex!=NSNotFound&&anchorIndex+1<stack.count&&stack.lastObject==child&&child!=entry&&
+           child.navigationController==outer&&
+           (MCDVisibleFromChild(visible,child)||(visible==root&&outer.transitionCoordinator))){
+            if(mode)*mode=MCD_DORMANT_OUTER;return outer;
+        }
+    }
+    // Inner tab navigation: root and child are both in the selected,
+    // original container. Only here may our independent bar need parking.
+    if(tabs.viewIfLoaded.window==w&&[container isKindOfClass:UINavigationController.class]){
+        UINavigationController *nav=(UINavigationController *)container;NSArray<UIViewController *> *stack=nav.viewControllers;
+        UIViewController *child=nav.topViewController;
+        if(stack.count>=2&&stack.firstObject==root&&stack.lastObject==child&&child!=root&&
+           child.navigationController==nav&&root.navigationController==nav&&!nav.presentedViewController&&!tabs.presentedViewController&&
+           (MCDVisibleFromChild(visible,child)||(visible==root&&nav.transitionCoordinator))){
+            if(mode)*mode=MCD_DORMANT_INNER;return nav;
+        }
+    }
+    // Only directly proven full-screen presentations from the retained
+    // endpoint ancestry qualify. Leave tab content under the actual modal
+    // without altering its view, gesture, data, payment, or navigation.
+    for(UIViewController *presenter=root;presenter;presenter=presenter.parentViewController){
+        UIViewController *presented=presenter.presentedViewController;
+        if(!presented||presented.presentingViewController==nil||
+           (!MCDControllerContainedBy(presented.presentingViewController,presenter)&&!MCDControllerContainedBy(presenter,presented.presentingViewController))||
+           (presented.modalPresentationStyle!=UIModalPresentationFullScreen&&presented.modalPresentationStyle!=UIModalPresentationOverFullScreen))continue;
+        if(presented.viewIfLoaded.window==w&&visible==MCDTop(presented)&&visible!=root){
+            if(mode)*mode=MCD_DORMANT_MODAL;return presented;
+        }
+    }
+    return nil;
+}
+// Identity-changing screens invalidate root-owned visual state, even if
+// the parent navigation objects have not changed. Never cache or log the
+// page's actual text or account details.
+static BOOL MCD60AccountBoundary(UIViewController *visible){
+    for(UIViewController *vc=visible;vc;vc=vc.parentViewController){
+        NSString *name=NSStringFromClass(object_getClass(vc)).lowercaseString;
+        for(NSString *word in @[@"login",@"signin",@"signup",@"authentication",@"accountsecurity",@"switchaccount",@"logout",@"register"]){
+            if([name containsString:word])return YES;
+        }
+        for(NSString *title in @[vc.title?:@"",vc.navigationItem.title?:@""])
+            for(NSString *word in @[@"登录",@"注册",@"切换账号",@"切换账户",@"账户安全",@"账号安全",@"修改手机号",@"个人资料",@"绑定手机号",@"退出登录",@"注销"]){
+                if([title containsString:word])return YES;
+            }
+    }
+    return NO;
 }
 static BOOL MCDParkRetainedChild(UIWindow *w){
-    UINavigationController *nav=MCDRetainedChildNavigation(w);if(!nav)return NO;
-    if(MCDKeyboard&&MCDParkedNavigation==nav)return YES;
-    BOOL hides=NO;for(NSUInteger i=1;i<nav.viewControllers.count;i++)if(nav.viewControllers[i].hidesBottomBarWhenPushed){hides=YES;break;}
-    if(MCDParkedNavigation!=nav){
-        MCDParkedNavigation=nav;MCDGuardStop();MCDMineShieldDrop(2);MCDHomeEmblemPause();
+    MCDDormantMode mode=MCD_DORMANT_NONE;
+    UIViewController *context=MCDRetainedChildContext(w,&mode);
+    if(!context){
+        if(MCDRetainedTabRoots&&MCDTop(w.rootViewController)!=MCDRetainedHomeRoot&&MCDTop(w.rootViewController)!=MCDRetainedMineRoot)
+            MCDLogRecord(@"root_hold_reject",MCDTop(w.rootViewController),MCDRetainedOuterNav!=nil,MCDRetainedOuterEntry!=nil,MCDRetainedTabRoots.viewIfLoaded.window==w,YES);
+        return NO;
+    }
+    UIViewController *actual=MCDTop(w.rootViewController);
+    if(MCD60AccountBoundary(actual)){
+        MCDLogRecord(@"root_identity_boundary",actual,mode,0,0,NO);
+        MCDClearRetainedRootEffects();MCDRestoreTabs();MCDRestoreStandalone();MCDDetachMine();MCDRemoveRecovery();return YES;
+    }
+    if(MCDKeyboard&&MCDParkedNavigation==context&&MCDParkedMode==mode)return YES;
+    if(MCDParkedNavigation!=context||MCDParkedMode!=mode){
+        MCDParkedNavigation=context;MCDParkedMode=mode;
+        MCDGuardStop();MCDMineShieldReset();MCDHomeEmblemPause();
         MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_LEAVE);
         MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_LEAVE);
         MCDDetachMine();MCDRemoveRecovery();
-        MCDLogRecord(@"root_hold_child",nav,nav.viewControllers.count,hides,0,NO);
+        MCDLogRecord(@"root_hold_child",context,mode,MCDRetainedTabRoots.selectedIndex,MCDStandalonePanel!=nil,NO);
     }
-    // Preserve only if the child is natively supposed to hide its bar;
-    // otherwise restore the bar as before, without restoring either root.
-    if(!hides||!MCDStandaloneParkForChild(MCDRetainedTabRoots)){
-        if(MCDStandalonePanel)MCDRestoreStandalone();
-        if(MCDPreviewRow&&!hides)MCDRestoreTabs();
+    if(mode==MCD_DORMANT_INNER){
+        UINavigationController *nav=(UINavigationController *)context;
+        BOOL hides=NO;for(NSUInteger i=1;i<nav.viewControllers.count;i++)if(nav.viewControllers[i].hidesBottomBarWhenPushed){hides=YES;break;}
+        // It is only safe to park the owned tab bar when the original
+        // pushed page natively hides it. Otherwise release navigation UI,
+        // never the verified offscreen root content.
+        if(!hides||!MCDStandaloneParkForChild(MCDRetainedTabRoots)){
+            if(MCDStandalonePanel)MCDRestoreStandalone();
+            if(MCDPreviewRow&&!hides)MCDRestoreTabs();
+        }
+    }else{
+        // The outer stack/presentation covers the entire tab controller.
+        // Its owned host cannot overlap the child: keep it in the old
+        // tabs, do not change child safe area or native bar visibility.
+        MCDStandaloneDormantPause(MCDRetainedTabRoots);
     }
-    MCDModuleContextFinding=@"下级页面：保留原根页界面，暂停更新";
+    MCDModuleContextFinding=@"下级页面：保留已验证根页";
     return YES;
 }
 static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
@@ -2911,7 +3042,8 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
         else MCDLogRecord(@"root_adopt_early",top,0,0,0,NO);
         MCDRetainedTabRoots=tabs;MCDRetainedHomeRoot=home;MCDRetainedMineRoot=mine;MCDRetainedHomeContainer=homeContainer;MCDRetainedMineContainer=mineContainer;
     }
-    if(MCDParkedNavigation){MCDLogRecord(@"root_return_child",top,1,0,0,NO);MCDParkedNavigation=nil;}
+    if(MCDParkedNavigation){MCDLogRecord(@"root_return_child",top,MCDParkedMode,0,0,NO);MCDParkedNavigation=nil;MCDParkedMode=MCD_DORMANT_NONE;}
+    MCDObserveOuterAnchor(w,tabs);
     // If app recycles the actual resources elsewhere, undo only our own
     // changes immediately. Do not keep a stale target across another page.
     if(MCDShortcutsContent&&!MCDInside(MCDShortcutsContent,home.viewIfLoaded))MCDRestoreShortcuts();
@@ -3119,8 +3251,9 @@ static void MCDPreDisplayRoot(UIViewController *root){
     // modal/alert/keyboard/background receive none.
     BOOL visual=top==root||(mcd_presenter_visual_allowed(reason,YES,MCDSensitiveController(root))&&
                            MCDTop(w.rootViewController)==root);
-    if(!w||root.viewIfLoaded.window!=w||!visual||
-       (root.navigationController&&root.navigationController.topViewController!=root)||
+    UINavigationController *nav=root.navigationController;
+    BOOL navMatches=!nav||nav.topViewController==root||(nav==MCDRetainedOuterNav&&nav.topViewController==MCDRetainedOuterEntry&&MCDControllerContainedBy(root,MCDRetainedOuterEntry));
+    if(!w||root.viewIfLoaded.window!=w||!visual||!navMatches||
        !MCDSafeEndpointRoot(w,root))return;
     MCDObservationMaybeStart(w,root);
     if(root==MCDRetainedHomeRoot){
@@ -3177,7 +3310,18 @@ static void MCDObserveRootAppearance(Class cls){
             original(controller,sel,animated);return;
         }
         MCDRootLayoutBusy=YES;
-        @try{original(controller,sel,animated);MCDStandalonePrepareParkedReturn(controller);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);}
+        @try{original(controller,sel,animated);MCDStandalonePrepareParkedReturn(controller);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);
+            if(MCDParkedNavigation&&controller.transitionCoordinator){
+                __weak UIViewController *expected=controller;
+                [controller.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        UIViewController *root=expected;if(!root||(root!=MCDRetainedHomeRoot&&root!=MCDRetainedMineRoot))return;
+                        if(ctx.isCancelled){MCDLogRecord(@"root_return_cancelled",root,1,0,0,NO);MCDParkRetainedChild(MCDActiveWindow());}
+                        else MCDRefreshBinding();
+                    });
+                }];
+            }
+        }
         @finally{MCDRootLayoutBusy=NO;}
     });
     if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(method)))method_setImplementation(method,hook);
@@ -3302,6 +3446,12 @@ static void MCDRefreshBinding(void) {
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
     if(MCDParkRetainedChild(w))return;
+    if(!w&&MCDKeyboard&&MCDParkedNavigation&&MCDRetainedRootWindow){
+        MCDDormantMode mode=MCD_DORMANT_NONE;
+        if(MCDRetainedChildContext(MCDRetainedRootWindow,&mode)==MCDParkedNavigation&&mode==MCDParkedMode){
+            MCDLogRecord(@"root_hold_child_keyboard",MCDParkedNavigation,mode,0,0,YES);return;
+        }
+    }
     if(top)MCDStandaloneResumeAttempts();
     MCDStandaloneFlushPending(w,top);
     if(!MCDStandaloneEnabled)MCDRestoreStandalone();

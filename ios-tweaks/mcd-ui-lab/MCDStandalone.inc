@@ -9,7 +9,7 @@ static NSArray<NSNumber *> *MCDStandaloneIndexes;
 static NSArray<NSString *> *MCDStandaloneTitles;
 static BOOL MCDStandaloneTwoMode=NO;
 static UIEdgeInsets MCDStandaloneOriginalInsets,MCDStandaloneAppliedInsets;
-static BOOL MCDStandaloneParkedChild=NO;
+static BOOL MCDStandaloneParkedChild=NO,MCDStandaloneDormantInteractions=NO;
 static BOOL MCDStandaloneOwnsHidden=NO,MCDStandaloneOwnsInsets=NO,MCDStandaloneApplying=NO;
 
 static BOOL MCDStandaloneRootSelected(UITabBarController *tabs, UIViewController *top) {
@@ -71,6 +71,7 @@ static unsigned long long MCDStandaloneAttemptSerial=0;
 static BOOL MCDStandaloneAttemptSuspended=NO;
 static NSUInteger MCDStandaloneInstallRetries=16,MCDStandaloneVerifyRetries=8;
 static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries);
+static BOOL MCDStandaloneSafeRoot(UIWindow *w,UIViewController *top);
 static void MCDStandaloneAfterSelection(NSUInteger generation,NSUInteger retries);
 static void MCDStandaloneScheduleFinish(NSUInteger generation,NSUInteger retries,NSUInteger delayMs){
     unsigned long long serial=++MCDStandaloneAttemptSerial;
@@ -106,8 +107,9 @@ static void MCDStandaloneResumeAttempts(void){
     if(!MCDStandaloneAttemptSuspended)return;
     // A stable fullscreen modal is a presenter, but not an endpoint root:
     // stay suspended instead of failing/restoring under it.
-    UIViewController *top=MCDDiagnosticPresenter(MCDActiveWindow());
-    if(top!=MCDRetainedHomeRoot&&top!=MCDRetainedMineRoot)return;
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    if((top!=MCDRetainedHomeRoot&&top!=MCDRetainedMineRoot)||!MCDStandaloneSafeRoot(w,top)||
+       MCDTop(w.rootViewController)!=top||MCDStandalonePanel.superview!=MCDStandaloneOwner.viewIfLoaded)return;
     MCDStandaloneAttemptSuspended=NO;
     if(MCDStandalonePending)
         MCDStandaloneScheduleFinish(MCDStandaloneGeneration,MCDStandaloneInstallRetries,0);
@@ -115,12 +117,15 @@ static void MCDStandaloneResumeAttempts(void){
         MCDStandaloneScheduleVerify(MCDStandaloneGeneration,MCDStandaloneVerifyRetries,0);
 }
 static void MCDStandaloneFramesReady(void){
-    // Signal only; submission re-reads frames and revalidates model, safe
-    // area, window and hit delivery. Already queued on the main queue by
-    // Swift, never synchronous inside a SwiftUI layout/preference pass.
+    // A delayed SwiftUI layout callback must not reopen a suspended attempt
+    // under a child, modal, keyboard or unrelated page.
     MCDDiagMark(MCD_DIAG_TABS,MCD_DIAG_READY);
-    UIViewController *top=MCDDiagnosticPresenter(MCDActiveWindow());
-    if(MCDStandaloneTopIsModal(top)){MCDStandaloneSuspendAttempts();return;}
+    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
+    if(MCDParkRetainedChild(w))return;
+    if(!top||MCDStandaloneTopIsModal(top)||!MCDStandaloneSafeRoot(w,top)||MCDTop(w.rootViewController)!=top){
+        MCDStandaloneSuspendAttempts();return;
+    }
+    if(MCDStandaloneAttemptSuspended){MCDStandaloneResumeAttempts();return;}
     if(MCDStandalonePending)
         MCDStandaloneScheduleFinish(MCDStandaloneGeneration,MCDStandaloneInstallRetries,0);
     else if(MCDStandaloneApplying&&MCDStandalonePanel)
@@ -284,12 +289,12 @@ static void MCDStandaloneRestoreOriginalBarVisibility(UITabBarController *tabs){
 }
 static void MCDStandaloneClearOwnership(void) {
     MCDStandaloneOwner=nil;MCDStandaloneControllers=nil;MCDStandaloneItems=nil;
-    MCDStandaloneParkedChild=NO;MCDStandaloneOwnsHidden=NO;MCDStandaloneOwnsInsets=NO;MCDStandaloneBarLock=NO;MCDStandaloneLockedBar=nil;
+    MCDStandaloneParkedChild=NO;MCDStandaloneDormantInteractions=NO;MCDStandaloneOwnsHidden=NO;MCDStandaloneOwnsInsets=NO;MCDStandaloneBarLock=NO;MCDStandaloneLockedBar=nil;
 }
 static void MCDRestoreStandalone(void) {
     MCDGuardStop();
     ++MCDStandaloneGeneration;++MCDStandaloneAttemptSerial;
-    MCDStandaloneParkedChild=NO;MCDStandaloneAttemptSuspended=NO;MCDStandaloneSelecting=NO;
+    MCDStandaloneParkedChild=NO;MCDStandaloneDormantInteractions=NO;MCDStandaloneAttemptSuspended=NO;MCDStandaloneSelecting=NO;
     MCDStandalonePending=NO;MCDStandaloneApplying=NO;
     UITabBarController *tabs=MCDStandaloneOwner;
     UIViewController *host=MCDStandaloneHost;
@@ -316,6 +321,12 @@ static void MCDRestoreStandalone(void) {
 // V59: suspend only our own bar on a proven child push. Keep the exact
 // original bar lock and host for the return; do not reserve its extra inset
 // on a child page that normally hides the tab bar.
+static void MCDStandaloneDormantPause(UITabBarController *tabs){
+    MCDStandaloneSuspendAttempts();
+    if(tabs&&tabs==MCDStandaloneOwner&&MCDStandalonePanel&&MCDStandalonePanel.superview==tabs.viewIfLoaded){
+        MCDStandaloneDormantInteractions=YES;MCDStandalonePanel.userInteractionEnabled=NO;
+    }
+}
 static BOOL MCDStandaloneParkForChild(UITabBarController *tabs){
     if(!MCDStandaloneEnabled||!tabs||tabs!=MCDStandaloneOwner||!MCDStandalonePanel||
        !MCDStandaloneModel(tabs)||MCDStandalonePanel.superview!=tabs.viewIfLoaded||
@@ -424,7 +435,7 @@ static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
         }
         if(!CGRectEqualToRect(MCDStandalonePanel.frame,frame))MCDStandalonePanel.frame=frame;
         MCDStandalonePanel.hidden=NO;
-        if(MCDStandaloneParkedChild)MCDStandalonePanel.userInteractionEnabled=YES;
+        if(MCDStandaloneParkedChild||MCDStandaloneDormantInteractions)MCDStandalonePanel.userInteractionEnabled=YES;
         [tabs.view bringSubviewToFront:MCDStandalonePanel];
         MCDStandaloneSelection(tabs);
         [MCDStandalonePanel layoutIfNeeded];
@@ -436,13 +447,13 @@ static BOOL MCDStandaloneRepair(UIWindow *w,UIViewController *top){
             else MCDStandaloneRepairDetail=@"原生控制器或安全区验证失效";
             return NO;
         }
-        if(MCDStandaloneParkedChild){MCDStandaloneParkedChild=NO;MCDLogRecord(@"glass_return_ready",top,1,0,0,NO);}
+        if(MCDStandaloneParkedChild||MCDStandaloneDormantInteractions){MCDStandaloneParkedChild=NO;MCDStandaloneDormantInteractions=NO;MCDLogRecord(@"glass_return_ready",top,1,0,0,NO);}
         return YES;
     }
     MCDStandaloneRepairDetail=@"系统版本不支持";return NO;
 }
 static void MCDStandaloneAfterSelection(NSUInteger generation,NSUInteger retries){
-    if(generation!=MCDStandaloneGeneration||!MCDStandalonePanel)return;
+    if(generation!=MCDStandaloneGeneration||!MCDStandalonePanel||MCDStandaloneAttemptSuspended)return;
     ++MCDDiagAttempts[MCD_DIAG_TABS];
     UIWindow *w=MCDActiveWindow();
     MCDPresenterReason reason=MCD_PRESENTER_READY;
@@ -627,11 +638,12 @@ static BOOL MCDStandalonePreparedGlassHits(void){
     return ok;
 }
 static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries){
-    if(generation!=MCDStandaloneGeneration||!MCDStandalonePending||!MCDStandalonePanel)return;
+    if(generation!=MCDStandaloneGeneration||!MCDStandalonePending||!MCDStandalonePanel||MCDStandaloneAttemptSuspended)return;
     ++MCDDiagAttempts[MCD_DIAG_TABS];
     UIWindow *w=MCDActiveWindow();
     MCDPresenterReason reason=MCD_PRESENTER_READY;
     UIViewController *top=MCDDiagnosticPresenterWithReason(w,&reason);
+    if(MCDParkRetainedChild(w))return;
     UITabBarController *tabs=MCDStandaloneOwner;
     if(!MCDStandaloneEnabled||!tabs||MCDStandalonePanel.superview!=tabs.viewIfLoaded){
         MCDStandaloneFail(@"SwiftUI 承载视图或原底栏所有者变化，已回退");return;
@@ -687,7 +699,7 @@ static void MCDStandaloneFinishInstall(NSUInteger generation,NSUInteger retries)
         tabs.additionalSafeAreaInsets=MCDStandaloneAppliedInsets;MCDStandaloneOwnsInsets=YES;
         MCDStandalonePanel.frame=frame;MCDStandalonePanel.alpha=1;MCDStandalonePanel.userInteractionEnabled=YES;MCDStandalonePanel.hidden=NO;
         [tabs.view bringSubviewToFront:MCDStandalonePanel];MCDStandaloneSelection(tabs);
-        [tabs.view layoutIfNeeded];MCDStandalonePending=NO;MCDStandaloneApplying=NO;
+        [tabs.view layoutIfNeeded];MCDStandalonePending=NO;MCDStandaloneApplying=NO;MCDStandaloneDormantInteractions=NO;
         MCDStandaloneFinding=[NSString stringWithFormat:@"SwiftUI %@ · %lu项",glass?@"系统玻璃组件":@"原生 TabView",(unsigned long)MCDStandaloneIndexes.count];
         if(MCDStandaloneContext(w,MCDDiagnosticPresenter(w))){
             // Already genuinely clickable: do not impose a fixed 120ms

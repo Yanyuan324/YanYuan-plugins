@@ -19,7 +19,7 @@ static NSString *MCDLogExportPath(void){
     return [NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"MCDUILab-diagnostic-export.txt"];
 }
 static dispatch_queue_t MCDLogDiskQueue(void){
-    if(!MCDLogQueue)MCDLogQueue=dispatch_queue_create("mcd.diagnostic.v59",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
+    if(!MCDLogQueue)MCDLogQueue=dispatch_queue_create("mcd.diagnostic.v60",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
     return MCDLogQueue;
 }
 // Disk queue only. Retain the original session timestamp when trimming.
@@ -105,7 +105,7 @@ static void MCDLogRecord(NSString *event,id object,NSInteger a,NSInteger b,NSInt
 static void MCDLogBegin(BOOL cold){
     MCDLogRecording=YES;MCDLogZero=CACurrentMediaTime();MCDLogSeq=0;
     [MCDLogLast removeAllObjects];
-    MCDLogAppend([NSString stringWithFormat:@"# session epoch=%lld build=59",(long long)NSDate.date.timeIntervalSince1970]);
+    MCDLogAppend([NSString stringWithFormat:@"# session epoch=%lld build=60",(long long)NSDate.date.timeIntervalSince1970]);
     MCDLogAppend([NSString stringWithFormat:@"%llu 0 %@ id=0 cls=- a=0 b=0 c=0",++MCDLogSeq,cold?@"constructor":@"log_start"]);
 }
 static void MCDLogLoadEarly(void){
