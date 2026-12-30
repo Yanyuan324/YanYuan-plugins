@@ -356,9 +356,13 @@ static void MCDMineShieldDrop(NSInteger reason){
     [MCDMineShieldLink invalidate];MCDMineShieldLink=nil;
     [MCDMineShield removeFromSuperview];MCDMineShield=nil;MCDMineShieldTable=nil;
 }
-static void MCDMineShieldReset(void){
+static void MCDMineShieldResetState(void){
     MCDMineShieldDrop(3);MCDMineVisitShielded=NO;
     MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;MCDMineVerifiedTable=nil;MCDMineVerifiedBounds=CGRectZero;MCDMineVerifiedBody=CGRectZero;MCDMineVerifiedHidesCoupon=NO;
+}
+static void MCDMineShieldReset(void){
+    MCDBadgeReturnReset();
+    MCDMineShieldResetState();
 }
 @interface MCDLab55MineClock : NSObject
 - (void)tick:(CADisplayLink *)link;
@@ -409,6 +413,7 @@ static void MCDMineShieldBegin(UITableView *table,BOOL reload){
         if(MCDMineVerifiedTable==table){MCDMineVerifiedTable=nil;MCDMineVerifiedBounds=CGRectZero;MCDMineVerifiedBody=CGRectZero;}
         return;
     }
+    if(MCDBadgeReturnSuppressNeutral(table))return;
     if(MCDMineShield||(!reload&&MCDMineVisitShielded)||!table||!table.superview||!MCDMyEnabled.count||
        !MCDMineVisualContext(table.window,table)||UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return;
     CFTimeInterval now=CACurrentMediaTime();
@@ -438,6 +443,8 @@ static void MCDMineShieldBegin(UITableView *table,BOOL reload){
     [MCDMineShieldLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     MCDLogRecord(@"mine_cover_begin",table,reload,cover.subviews.count!=0,MCDMineBudgetUsed,NO);
 }
+
+#include "MCDBadgeReturn.inc"
 
 // Opt-in frame-state sampler: reads model/presentation layer flags only,
 // never captures pixels, text, or a screenshot. No continuous display link

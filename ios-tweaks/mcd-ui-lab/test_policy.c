@@ -160,14 +160,6 @@ int main(void) {
     assert(!mcd_home_scroll_top(90,44,34,770));
     assert(!mcd_home_scroll_top(-44,44,34,70));
     assert(!mcd_home_scroll_top(NAN,44,34,770));
-    for(unsigned y=0;y<1000;y++)for(unsigned h=1;h<1000;h+=11){
-        assert(mcd_home_scroll_row_allowed(y,y+h,700,false)==(y+h<=701));
-        assert(mcd_home_scroll_row_allowed(y,y+h,700,true));
-    }
-    assert(!mcd_home_scroll_row_allowed(20,10,700,true));
-    assert(!mcd_home_scroll_row_allowed(20,20,700,true));
-    assert(!mcd_home_scroll_row_allowed(740,790,720,false));
-    assert(!mcd_home_scroll_row_allowed(NAN,10,700,true));
     assert(mcd_menu_banner_delta(130,138,150,289,289,550,550,1)==150);
     assert(isnan(mcd_menu_banner_delta(160,138,150,300,300,550,550,1)));
     assert(isnan(mcd_menu_banner_delta(100,140,100,240,240,550,550,1)));

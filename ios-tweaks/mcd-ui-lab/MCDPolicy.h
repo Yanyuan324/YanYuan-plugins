@@ -18,10 +18,6 @@ static inline bool mcd_home_scroll_top(double offset,double topInset,double bott
     return isfinite(offset)&&isfinite(topInset)&&isfinite(bottomInset)&&isfinite(viewport)&&
         topInset>=0&&bottomInset>=0&&viewport>topInset+bottomInset&&fabs(offset+topInset)<=1.0;
 }
-static inline bool mcd_home_scroll_row_allowed(double minY,double maxY,double visibleBottom,bool ownedHidden) {
-    return isfinite(minY)&&isfinite(maxY)&&isfinite(visibleBottom)&&minY>=-1&&maxY>minY&&
-        visibleBottom>0&&(maxY<=visibleBottom+1||ownedHidden);
-}
 
 // Menu top banner replacement is permitted only for the verified adjacent
 // pair of native list frames. The same amount removed from their origin is

@@ -39,6 +39,8 @@ python3 -B test_endpoint_guard.py
 python3 -B test_compact_touch.py MCDSwiftNativeTabs.swift
 python3 -B test_menu_banner.py
 python3 -B test_cold_start_handoff.py
+python3 -B test_home_scroll_lock.py
+python3 -B test_badge_return_policy.py
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }

@@ -681,16 +681,16 @@ static NSString *MCDMenuBannerFinding=@"菜单营销横幅：未开启";
 static void MCDRestoreMenuBanner(void);
 static void MCDApplyHomeScroll(UIWindow *w,UIViewController *root);
 static __weak UITableView *MCDHomeScrollOwned;
-static __weak id<UITableViewDataSource> MCDHomeScrollSource;
-static __weak id<UITableViewDelegate> MCDHomeScrollDelegate;
+static NSHashTable<UITableView *> *MCDHomeScrollTopAttempts;
+static __weak UIPanGestureRecognizer *MCDHomeScrollPan;
+static NSString *MCDHomeScrollFinding=@"未开启";
 static void MCDRestoreHomeScroll(void){
     UITableView *table=MCDHomeScrollOwned;
-    id source=MCDHomeScrollSource,delegate=MCDHomeScrollDelegate;
-    MCDHomeScrollOwned=nil;MCDHomeScrollSource=nil;MCDHomeScrollDelegate=nil;
-    // Only undo a scrollEnabled=NO installed on the same original owners.
-    // The scoped setter restores before a native delegate/data-source change.
-    if(table&&source&&delegate&&table.dataSource==source&&table.delegate==delegate&&
-       !table.scrollEnabled)table.scrollEnabled=YES;
+    UIPanGestureRecognizer *pan=MCDHomeScrollPan;
+    MCDHomeScrollOwned=nil;MCDHomeScrollPan=nil;
+    // We own only the exact root table's pan, not native scrollEnabled.
+    // If the app disabled scrolling independently, do not enable its pan.
+    if(table&&pan&&table.panGestureRecognizer==pan&&table.scrollEnabled&&!pan.enabled)pan.enabled=YES;
 }
 static __weak UITableViewCell *MCDShortcutsCell;
 static __weak UIView *MCDShortcutsContent;
@@ -806,6 +806,16 @@ static void MCDColdCoverDrop(NSInteger reason);
 static void MCDMineShieldBegin(UITableView *table,BOOL reload);
 static void MCDMineShieldDrop(NSInteger reason);
 static void MCDMineShieldReset(void);
+static void MCDBadgeReturnReset(void);
+static void MCDBadgeReturnBeforeDisappear(UIViewController *root);
+static void MCDBadgeReturnBeforeAppear(UIViewController *root);
+static void MCDBadgeReturnValidatePark(UIWindow *w,UIViewController *context);
+static void MCDBadgeReturnParkReset(UIWindow *w,UIViewController *context);
+static void MCDBadgeReturnNoteStable(UIWindow *w,UIViewController *root);
+static BOOL MCDBadgeReturnSuppressNeutral(UITableView *table);
+static CFTimeInterval MCDBadgeReturnNeutralDeadlineForRoot(UIViewController *root,UIWindow *w);
+static void MCDBadgeReturnRestoreNeutralDeadline(UIViewController *root,UIWindow *w,CFTimeInterval deadline);
+
 static void MCDObserveRootLayout(UIViewController *root);
 static void MCDObservationArm(void);
 static void MCDObservationStopPage(MCDDiagPage page,MCDObserveStop reason);
@@ -1320,6 +1330,7 @@ static void MCDRestoreMineTableObservation(void);
 static BOOL MCDMineRebinding=NO;
 static NSUInteger MCDMineRebindGeneration=0;
 static void MCDRestoreMy(void) {
+    MCDBadgeReturnReset();
     MCDStopMyCollapse(); WideRestore(); MCDRestoreMyPair();MCDRestoreMyBottomFill();
     MCDRestoreMineTableObservation();
     for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) MCDVisualRestore(v);
@@ -1920,7 +1931,10 @@ static void MCDMineResetOwnership(UIViewController *root){
             BOOL oldOrReleased=(!MCDMineScopedTable||MCDMineScopedTable==oldScope)&&
                 (!MCDMyDelegate||MCDMyDelegate==oldProxy);
             if(expected&&expected==MCDRetainedMineRoot&&oldOrReleased){
+                UIWindow *window=expected.viewIfLoaded.window;
+                CFTimeInterval neutral=MCDBadgeReturnNeutralDeadlineForRoot(expected,window);
                 MCDMineShieldReset();MCDRestoreMy();
+                if(neutral>0)MCDBadgeReturnRestoreNeutralDeadline(expected,window,neutral);
             }
         }@finally{if(generation==MCDMineRebindGeneration)MCDMineRebinding=NO;}
         MCDMarkEndpointDirty(expected);
@@ -3129,9 +3143,10 @@ static BOOL MCDParkRetainedChild(UIWindow *w){
         MCDClearRetainedRootEffects();MCDRestoreTabs();MCDRestoreStandalone();MCDDetachMine();MCDRemoveRecovery();return YES;
     }
     if(MCDKeyboard&&MCDParkedNavigation==context&&MCDParkedMode==mode)return YES;
+    MCDBadgeReturnValidatePark(w,context);
     if(MCDParkedNavigation!=context||MCDParkedMode!=mode){
         MCDParkedNavigation=context;MCDParkedMode=mode;
-        MCDGuardStop();MCDMineShieldReset();MCDHomeEmblemPause();
+        MCDGuardStop();MCDBadgeReturnParkReset(w,context);MCDHomeEmblemPause();
         MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_LEAVE);
         MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_LEAVE);
         MCDDetachMine();MCDRemoveRecovery();
@@ -3220,7 +3235,7 @@ static NSMutableSet<NSValue *> *MCDRootLayoutIMPs,*MCDRootAppearIMPs;
 static void MCDMarkEndpointDirty(UIViewController *root){
     if(!NSThread.isMainThread||!root||MCDDirtyFlushing||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    unsigned bit=(root==MCDRetainedHomeRoot&&(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled))?MCDDirtyHome:
+    unsigned bit=(root==MCDRetainedHomeRoot&&(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled||MCDHomeScrollEnabled))?MCDDirtyHome:
        (root==MCDRetainedMineRoot&&MCDMyEnabled.count)?MCDDirtyMine:0;
     if(bit){MCDDirtyMask|=bit;MCDDirtyEvents++;}
 }
@@ -3296,8 +3311,8 @@ static void MCDFlushDirtyRoots(void){
         if(bit==MCDDirtyHome){
             if(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled){
                 MCDReconcileHome(w,top);
-                MCDApplyHomeScroll(w,top); // outside UIKit callbacks after native reload
             }
+            MCDApplyHomeScroll(w,top); // outside UIKit callbacks after native reload
             if((MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinCapturePending)MCDApplySkin(w,top);
         }else if(bit==MCDDirtyMine&&MCDMyEnabled.count)MCDApplyMy(w,top);
     }@finally{MCDDirtyFlushing=NO;}
@@ -3426,6 +3441,7 @@ static void MCD59ObserveChildLife(Class cls,SEL sel,BOOL disappearing){
     if(!MCD59RootLifeHooks)MCD59RootLifeHooks=[NSMutableSet set];if([MCD59RootLifeHooks containsObject:key])return;
     void(*original)(id,SEL,BOOL)=(void(*)(id,SEL,BOOL))method_getImplementation(method);if(!original)return;
     IMP hook=imp_implementationWithBlock(^(UIViewController *root,BOOL animated){
+        if(disappearing&&root==MCDRetainedMineRoot)MCDBadgeReturnBeforeDisappear(root);
         original(root,sel,animated);
         if(root!=MCDRetainedHomeRoot&&root!=MCDRetainedMineRoot)return;
         if(disappearing){MCDParkRetainedChild(MCDActiveWindow());}
@@ -3452,7 +3468,9 @@ static void MCDObserveRootAppearance(Class cls){
             original(controller,sel,animated);return;
         }
         MCDRootLayoutBusy=YES;
-        @try{original(controller,sel,animated);MCDStandalonePrepareParkedReturn(controller);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);
+        @try{
+            if(controller==MCDRetainedMineRoot)MCDBadgeReturnBeforeAppear(controller);
+            original(controller,sel,animated);MCDStandalonePrepareParkedReturn(controller);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);
             if(MCDParkedNavigation&&controller.transitionCoordinator){
                 __weak UIViewController *expected=controller;
                 [controller.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){
@@ -3585,112 +3603,62 @@ static void MCDInstallVisualTargets(void){
 }
 #include "MCDPresentation.inc"
 #include "MCDMenuBanner.inc"
-// V64: exact original home controller _tableView and _topFloatView were
-// verified in the provided IPA. No swizzle of UIScrollView, native
-// scrollViewDidScroll: or ordering gestures. Only the opted-in root may
-// disable its own table pan; other roots and any unknown rows fail open.
-// The true-device video showed only the literal end-of-list marker.
-// IPA confirms MCDHomeFooterView owns a UILabel plus two UIView lines.
-// No implicit acceptance of noninteractive labels/images or unknown footer.
-static BOOL MCDHomeScrollFooterMarker(UIView *footer){
-    Class cls=MCDExactAppClass(@"MCDHomeFooterView",UIView.class);
-    UILabel *title=MCDReadExactObjectIvar(footer,cls,"_labTitle","@\"UILabel\"");
-    UIView *left=MCDReadExactObjectIvar(footer,cls,"_leftLine","@\"UIView\"");
-    UIView *right=MCDReadExactObjectIvar(footer,cls,"_rightLine","@\"UIView\"");
-    if(![title isMemberOfClass:UILabel.class]||![title.text isEqualToString:@"我是有底线的"]||
-       ![left isMemberOfClass:UIView.class]||![right isMemberOfClass:UIView.class]||
-       left==right||title.superview!=footer||left.superview!=footer||right.superview!=footer)return NO;
-    if(footer.subviews.count!=3||title.subviews.count||left.subviews.count||right.subviews.count)return NO;
-    for(UIView *v in @[footer,title,left,right])
-        for(UIGestureRecognizer *g in v.gestureRecognizers)if(g.enabled)return NO;
-    return YES;
-}
-static CGFloat MCDHomeScrollVisibleBottom(UITableView *table){
-    UIWindow *w=table.window;if(!w)return NAN;
-    CGRect clip=CGRectIntersection(MCDRect(table,w),w.safeAreaLayoutGuide.layoutFrame);
-    clip=CGRectIntersection(clip,w.bounds);
-    for(UIView *p=table.superview;p&&p!=w;p=p.superview)
-        if(p.clipsToBounds)clip=CGRectIntersection(clip,MCDRect(p,w));
-    for(id item in @[(id)MCDStandalonePanel?:NSNull.null,(id)MCDRetainedTabRoots.tabBar?:NSNull.null]){
-        if(item==NSNull.null)continue;
-        UIView *bar=item;if(!MCDLive(bar,w))continue;
-        CGRect barFrame=MCDRect(bar,w);
-        if(CGRectIntersectsRect(clip,barFrame)){
-            CGFloat y=MIN(CGRectGetMaxY(clip),CGRectGetMinY(barFrame));
-            clip.size.height=y-CGRectGetMinY(clip);
-        }
-    }
-    if(CGRectIsNull(clip)||CGRectIsEmpty(clip))return NAN;
-    CGRect inTable=[table convertRect:clip fromView:w];
-    CGFloat bottom=CGRectGetMaxY(inTable);
-    return isfinite(bottom)&&bottom>0?bottom:NAN;
-}
-static BOOL MCDHomeScrollKnownRows(UITableView *table){
-    UIEdgeInsets i=table.adjustedContentInset;CGFloat bottom=MIN(CGRectGetHeight(table.bounds)-i.top-i.bottom,MCDHomeScrollVisibleBottom(table));
-    if(!isfinite(bottom)||bottom<=0)return NO;
-    if(!mcd_home_scroll_top(table.contentOffset.y,i.top,i.bottom,CGRectGetHeight(table.bounds))||
-       !isfinite(table.contentSize.height)||table.contentSize.height<=0||table.editing||
-       table.hasUncommittedUpdates||MCDUpdatingHeights||table.refreshControl.refreshing)return NO;
-    UIView *header=table.tableHeaderView;
-    if(header&&!header.hidden&&!mcd_home_scroll_row_allowed(CGRectGetMinY(header.frame),CGRectGetMaxY(header.frame),bottom,false))return NO;
-    NSInteger sections=table.numberOfSections,seen=0;
-    if(sections<=0||sections>8)return NO;
-    NSArray<UIView *> *hidden=@[(id)MCDShortcutsContent?:NSNull.null,(id)MCDMarketingContent?:NSNull.null,(id)MCDYellowContent?:NSNull.null];
-    for(NSInteger section=0;section<sections;section++){
-        NSInteger rows=[table numberOfRowsInSection:section];
-        if(rows<0||rows>20||seen+rows>20)return NO;
-        seen+=rows;
-        CGRect supplementary[2]={[table rectForHeaderInSection:section],[table rectForFooterInSection:section]};
-        for(unsigned j=0;j<2;j++)if(!CGRectIsNull(supplementary[j])&&CGRectGetHeight(supplementary[j])>1&&
-            !mcd_home_scroll_row_allowed(CGRectGetMinY(supplementary[j]),CGRectGetMaxY(supplementary[j]),bottom,false))return NO;
-        for(NSInteger row=0;row<rows;row++){
-            NSIndexPath *path=[NSIndexPath indexPathForRow:row inSection:section];
-            CGRect r=[table rectForRowAtIndexPath:path];BOOL owned=NO;
-            for(id item in hidden){
-                if(item==NSNull.null)continue;
-                UIView *v=item;MCDLab13HiddenRecord *record=[MCDHiddenRecords objectForKey:v];
-                if(record.table==table&&[record.path isEqual:path]&&MCDVisualBound(v)&&v==record.cell.contentView){
-                    owned=YES;break;
-                }
-            }
-            if(!mcd_home_scroll_row_allowed(CGRectGetMinY(r),CGRectGetMaxY(r),bottom,owned))return NO;
-        }
-    }
-    if(!seen)return NO;
-    UIView *footer=table.tableFooterView;
-    if(footer&&!footer.hidden&&CGRectGetMaxY(footer.frame)>bottom+1){
-        if(!MCDHomeScrollFooterMarker(footer))return NO;
-    }
-    return YES;
-}
+// V65: the user explicitly requests a hard lock, and V64's extra
+// scoped-subclass/unknown-offscreen-row guards never engaged on their phone.
+// Read the verified actual home controller's table pointer directly. The
+// user's switch authorizes locking that single page, not any child/table or
+// ordering control. Pan-only ownership leaves native scrollEnabled and
+// embedded horizontal carousels/cell taps alone. Turning off restores it.
 static void MCDApplyHomeScroll(UIWindow *w,UIViewController *root){
-    if(!MCDHomeScrollEnabled||!w||root!=MCDRetainedHomeRoot||
-       !MCDShortcutsEnabled||!MCDMarketingEnabled||!MCDYellowEnabled||
-       !MCDShortcutsApplied||!MCDMarketingApplied||!MCDYellowApplied||
-       MCDSafeEndpointRoot(w,root)!=MCDRetainedTabRoots||MCDRetainedTabRoots.selectedIndex!=0||
-       !MCDAtHome(w,root)){MCDRestoreHomeScroll();return;}
+    if(!MCDHomeScrollEnabled){MCDRestoreHomeScroll();MCDHomeScrollFinding=@"未开启";return;}
+    if(!w||root!=MCDRetainedHomeRoot||MCDSafeEndpointRoot(w,root)!=MCDRetainedTabRoots||
+       MCDRetainedTabRoots.selectedIndex!=0||MCDTop(w.rootViewController)!=root){
+        MCDRestoreHomeScroll();MCDHomeScrollFinding=@"等待原生首页";return;
+    }
     Class cls=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class);
     UITableView *table=MCDReadExactObjectIvar(root,cls,"_tableView","@\"UITableView\"");
-    if(![table isKindOfClass:UITableView.class]||table.window!=w||!MCDInside(table,root.viewIfLoaded)||
-       table!=MCDHomeScopedTable||object_getClass(table)!=MCDScopedTableClass||
-       !table.dataSource||!table.delegate||table.dataSource!=MCDHomeScopedSource||table.delegate!=MCDHomeScopedDelegate||
-       table==MCDMineScopedTable||table==MCDMyDelegate.table||
-       !MCDGuardOwned(MCDShortcutsContent,MCDShortcutsCell,table)||
-       !MCDGuardOwned(MCDMarketingContent,MCDMarketingCell,table)||
-       !MCDGuardOwned(MCDYellowContent,MCDYellowCell,table)||
-       !MCDVisualBound(MCDShortcutsContent)||!MCDVisualBound(MCDMarketingContent)||!MCDVisualBound(MCDYellowContent)||
-       !MCDHomeScrollKnownRows(table)){MCDRestoreHomeScroll();return;}
-    if(MCDHomeScrollOwned&&(MCDHomeScrollOwned!=table||MCDHomeScrollSource!=table.dataSource||
-       MCDHomeScrollDelegate!=table.delegate))MCDRestoreHomeScroll();
-    // The native floating shortcuts appear only after scrolling; refuse
-    // to freeze an already elevated floating bar. Never hide it by guess.
-    UIView *floating=MCDReadExactObjectIvar(root,cls,"_topFloatView","@\"MCDHomePageTopFloatView\"");
-    if(floating&&[floating isKindOfClass:UIView.class]&&MCDLive(floating,w)&&
-       CGRectIntersectsRect(MCDRect(floating,w),w.bounds)){MCDRestoreHomeScroll();return;}
-    if(MCDHomeScrollOwned==table&&!table.scrollEnabled)return;
-    if(!table.scrollEnabled||table.dragging||table.tracking||table.decelerating)return;
-    MCDHomeScrollOwned=table;MCDHomeScrollSource=table.dataSource;MCDHomeScrollDelegate=table.delegate;
-    table.scrollEnabled=NO;
+    if(![table isKindOfClass:UITableView.class]||!MCDLive(table,w)||!MCDInside(table,root.viewIfLoaded)||
+       table==MCDMineScopedTable||table==MCDMyDelegate.table||!table.dataSource||!table.delegate){
+        MCDRestoreHomeScroll();MCDHomeScrollFinding=@"等待首页主列表";return;
+    }
+    UIPanGestureRecognizer *pan=table.panGestureRecognizer;
+    if(!pan||pan.view!=table){
+        MCDRestoreHomeScroll();MCDHomeScrollFinding=@"等待首页滚动手势";return;
+    }
+    if(MCDHomeScrollOwned&&(MCDHomeScrollOwned!=table||MCDHomeScrollPan!=pan))MCDRestoreHomeScroll();
+    if(table.editing||table.hasUncommittedUpdates||MCDUpdatingHeights||table.refreshControl.refreshing){
+        MCDRestoreHomeScroll();MCDHomeScrollFinding=@"等待页面更新";return;
+    }
+    if(!table.scrollEnabled){MCDRestoreHomeScroll();MCDHomeScrollFinding=@"原生滚动已关闭";return;}
+    // Native inset/layout changes may alter offset after lock. Preserve our
+    // existing ownership without re-running the one-shot top adjustment.
+    if(MCDHomeScrollOwned==table&&!pan.enabled){MCDHomeScrollFinding=@"已禁止滑动";return;}
+    if(!pan.enabled){MCDHomeScrollFinding=@"原生滚动手势已关闭";return;}
+    if(table.dragging||table.tracking||table.decelerating){MCDHomeScrollFinding=@"等待滑动结束";return;}
+    UIEdgeInsets i=table.adjustedContentInset;CGFloat height=CGRectGetHeight(table.bounds);
+    if(!MCDHomeScrollTopAttempts)MCDHomeScrollTopAttempts=[NSHashTable weakObjectsHashTable];
+    if(![MCDHomeScrollTopAttempts containsObject:table]&&
+       isfinite(i.top)&&i.top>=0&&isfinite(i.bottom)&&i.bottom>=0&&height>i.top+i.bottom&&
+       isfinite(table.contentOffset.x)&&isfinite(table.contentOffset.y)){
+        [MCDHomeScrollTopAttempts addObject:table];
+        if(!mcd_home_scroll_top(table.contentOffset.y,i.top,i.bottom,height)){
+            [table setContentOffset:CGPointMake(table.contentOffset.x,-i.top) animated:NO];
+            // The native scroll callback may change selection/layout/table.
+            if(!MCDHomeScrollEnabled||root!=MCDRetainedHomeRoot||MCDTop(w.rootViewController)!=root||
+               MCDSafeEndpointRoot(w,root)!=MCDRetainedTabRoots||MCDRetainedTabRoots.selectedIndex!=0||
+               MCDReadExactObjectIvar(root,cls,"_tableView","@\"UITableView\"")!=table||
+               table.window!=w||table.panGestureRecognizer!=pan||!table.scrollEnabled||!pan.enabled||
+               table.dragging||table.tracking||table.decelerating||table.hasUncommittedUpdates){
+                MCDRestoreHomeScroll();return;
+            }
+        }
+    }
+    if(!MCDHomeState(w,root,NO)){
+        MCDRestoreHomeScroll();MCDHomeScrollFinding=@"等待点餐入口显示";return;
+    }
+    MCDHomeScrollOwned=table;MCDHomeScrollPan=pan;
+    pan.enabled=NO;
+    MCDHomeScrollFinding=!pan.enabled?@"已禁止滑动":@"等待滚动手势锁定";
 }
 static void MCDRefreshBinding(void) {
     // App switcher snapshot retains the current UI; never mutate it inactive.
@@ -3773,7 +3741,7 @@ static void MCDRefreshBinding(void) {
             // the person taps a neighboring endpoint. On actual root change
             // or suspect identity, original behavior restores it.
             if(top==MCDRetainedHomeRoot){MCDMineShieldDrop(2);MCDReconcileHome(w,top);MCDApplyHomeScroll(w,top);}
-            else if(top==MCDRetainedMineRoot)MCDApplyMy(w,top);
+            else if(top==MCDRetainedMineRoot){MCDApplyMy(w,top);MCDBadgeReturnNoteStable(w,top);}
         }
         // A verified Home-to-Mine switch must not remove the retained
         // home skin. Real root replacement/unsafe pages still restore.
@@ -3785,7 +3753,7 @@ static void MCDRefreshBinding(void) {
                 MCDShortcutsApplied?@"已隐藏":(MCDShortcutsEnabled?@"等待匹配":@"关闭"),
                 MCDMarketingApplied?@"已隐藏":(MCDMarketingEnabled?@"等待匹配":@"关闭"),
                 MCDYellowApplied?@"已隐藏":(MCDYellowEnabled?@"等待匹配":@"关闭"),
-                MCDHomeScrollOwned?@"已锁定":(MCDHomeScrollEnabled?@"等待安全布局":@"关闭")];
+                MCDHomeScrollEnabled?MCDHomeScrollFinding:@"关闭"];
         }
     }
     // Bind after layout work, even if full-row validation failed.

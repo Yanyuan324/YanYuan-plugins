@@ -14,17 +14,33 @@ assert "input.isUserInteractionEnabled = usesCompactInput" in s
 assert "slot.flatMap { model.items.indices.contains($0) ? model.items[$0].id : nil }" in s
 assert "model.beginOrMoveDrag(local.x, velocity:velocity)" in s
 assert "touchesCancelled" in compact and "willResignActive" in compact
-assert "owner?.compactInputFrames() == frames" in compact
+assert "zip(frames,current).allSatisfy { sameRect($0.0,$0.1) }" in compact
+assert "wrapper.window === window" in compact and "gestureWindowRect,wrapper.convert(wrapper.bounds,to:window)" in compact
+assert "if items.count == 2 { glassFrames = frames }" in s and "if items.count != 2 { glassFrames = frames }" in s
+assert "let expectedX = (root.bounds.width-width)/2+4+CGFloat(frames.count)*slotWidth" in s
+assert "selectionFill.frame(width:width,height:height,alignment:.leading)" in s
+assert s.index('HStack(spacing: 0)',s.index('let selectionFill = Capsule()')) < s.index('.glassEffect(.clear, in:Capsule())')
+assert "let artworkSelected = activePreview ? dragOccupancy > 0.18 : selected" in s
+assert "1 + 0.20 * dragOccupancy" in s and ".scaleEffect(artworkScale)" in s
+assert "let activePreview = compact && model.draggingX != nil" in s
+assert "let lift = compact && !reduceMotion && (model.compactLensLifted || activeDrag)" in s
 assert "let horizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)" in compact
-assert "else if !horizontal && (abs(dy) >= 8 || hypot(dx,dy) > 12)" in compact
+assert "if abs(dy) > 24" in compact
+move_src=compact.split("private func updateMovement(",1)[1]
+assert move_src.index("if abs(dy) > 24")<move_src.index("if !dragging")
+assert "if dragging { horizontalExcursion = max(horizontalExcursion,abs(dx)) }" in compact
+assert "else if !horizontal" not in compact
 assert "let netHorizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)" in compact
-assert "let target: Int? = netHorizontal &&" in compact
-assert "private var activeTouches: Set<UITouch> = []" in compact
-assert "activeTouches.formUnion(touches)" in compact
+assert "horizontalExcursion >= 24 && abs(dx) <= 12 && abs(dy) <= 12" in compact
+assert "let target: Int? = abs(dy) <= 24 && (netHorizontal || returnedNearOrigin)" in compact
+assert "private var activeTouches: [ObjectIdentifier: Contact] = [:]" in compact
+assert "weak var touch: UITouch?" in compact
+assert "for touch in touches { activeTouches[ObjectIdentifier(touch)] = Contact(touch) }" in compact
+assert "touch.phase == .began && trackedTouch !== touch" in compact
 assert "guard trackedTouch == nil, !quarantined, activeTouches.count == 1" in compact
 assert "if quarantined || !activeTouches.isEmpty" in compact
-assert compact.count("activeTouches.subtract(touches)") == 2
-assert "quarantined = !activeTouches.isEmpty" in compact and "$0.phase != .ended && $0.phase != .cancelled" in compact
+assert compact.count("removeContacts(touches)") == 2
+assert "quarantined = !activeTouches.isEmpty" in compact and "touch.phase != .ended && touch.phase != .cancelled" in compact
 assert "!self.quarantined, self.activeTouches.count == 1" in compact
 assert "abortSequence()           // vertical/ambiguous motion isn't a tap" in compact
 assert "self.epoch == started, !self.dragging, !self.consumed" in compact
@@ -43,21 +59,21 @@ class Track:
         self.slot=next((i for i,r in enumerate(frames) if inside(start,r)),None)
         self.anchor=centers[selected]-start[0] if self.slot==selected else 0
         self.active=self.slot is not None
-        self.dragging=False; self.consumed=False; self.action=[]; self.lens=None
+        self.dragging=False; self.consumed=False; self.action=[]; self.lens=None;self.excursion=0
     def abort(self):
         self.dragging=False; self.consumed=True; self.lens=None
     def move(self,p,valid=True):
         if not self.active or self.consumed: return
         if not valid: self.abort(); return
         dx=p[0]-self.start[0];dy=p[1]-self.start[1]
+        if abs(dy)>24:self.abort();return
         horizontal=abs(dx)>=6 and abs(dx)>1.35*abs(dy)
         if not self.dragging:
             if horizontal: self.dragging=True
             elif abs(dy)>=8 or math.hypot(dx,dy)>12: self.abort();return
-        elif not horizontal and (abs(dy)>=8 or math.hypot(dx,dy)>12):
-            self.abort();return
         self.last=p
         if self.dragging:
+            self.excursion=max(self.excursion,abs(dx))
             if not -11<=p[1]<=93: self.abort();return
             self.lens=p[0]+self.anchor
     def hold(self,valid=True):
@@ -72,7 +88,9 @@ class Track:
         if not self.consumed:
             if self.dragging:
                 dx=p[0]-self.start[0];dy=p[1]-self.start[1]
-                if abs(dx)>=6 and abs(dx)>1.35*abs(dy):
+                net=abs(dx)>=6 and abs(dx)>1.35*abs(dy)
+                returned=self.excursion>=24 and abs(dx)<=12 and abs(dy)<=12
+                if abs(dy)<=24 and (net or returned):
                     slot=min((0,1), key=lambda i:abs(centers[i]-p[0]-self.anchor))
                     if slot!=self.sel:self.action.append(('select',slot))
             elif inside(p,frames[self.slot]) and math.dist(p,self.start)<=8:
@@ -107,6 +125,54 @@ a.end((127,85));assert not a.action and a.lens is None
 # should release to rollback, never an ordinary tap or off-center route.
 a=Track(0,(52.5,40));a.move((150,40));a.move((55,40));a.end((55,40))
 assert not a.action
+# V65 bug reproduction: crossing initial x while hand drift is 9pt must
+# not re-arbitrate/cancel the already-latched horizontal contact.
+for sel in (0,1):
+    for originating_slot in (0,1):
+        x=centers[originating_slot];other=centers[1-originating_slot]
+        a=Track(sel,(x,40))
+        a.move((other,47));assert a.dragging and not a.action
+        a.hold();a.hold() # a stationary touch never collapses or opens settings
+        assert a.dragging and a.lens==other and not a.action
+        a.move((x,49));assert a.dragging and a.lens==x and not a.action
+        a.move((other,48));assert a.dragging and a.lens==other
+        a.move((x,48));assert a.dragging and a.lens==x
+        a.end((x,48))
+        expected=[] if originating_slot==sel else [('select',originating_slot)]
+        assert a.action==expected and a.lens is None
+        # Another round starts cleanly after the completed release, then
+        # again after an intentionally cancelled vertical movement.
+        actual=originating_slot
+        b=Track(actual,(x,40));b.move((other,40));b.end((other,40))
+        assert b.action==[('select',1-originating_slot)]
+        b=Track(1-originating_slot,(other,40));b.move((x,40));b.move((x,72));b.end((x,40))
+        assert not b.action and b.lens is None
+        c=Track(1-originating_slot,(other,40));c.move((x,40));c.end((x,40))
+        assert c.action==[('select',originating_slot)]
+# The prior 6.3 direction regression still rejects a vertical turn in the
+# expanded visual bounds. A return after small non-horizontal excursion
+# cannot exploit the reversal-near-origin exception.
+a=Track(0,(120,40));a.move((127,40));a.end((123,61));assert not a.action
+# Coalesced first move with vertical departure must cancel just like sampled movement.
+for samples in (((102.5,70),),((62.5,46),(102.5,70))):
+    a=Track(0,(52.5,40))
+    for p in samples:a.move(p)
+    a.end((149.5,40));assert not a.action
+# Fixed real hit areas, visual lens overlap preview and 1.20x artwork at
+# endpoint; both icons tinted at middle, neither actual tab selected.
+for host in range(180,1025):
+    w=min(host-24,202);slot=(w-8)/2;glyph=min(20,slot*.25)
+    c0=4+slot/2;c1=4+slot*1.5
+    for c in (c0,(c0+c1)/2,c1):
+        lensw=(slot-2)*1.28
+        x=max(-12,min(w-lensw+12,c-lensw/2))
+        occupancy=[max(0,min(i+glyph,x+lensw)-max(i-glyph,x))/(2*glyph) for i in (c0,c1)]
+        scales=[1+.20*o for o in occupancy]
+        assert all(1<=v<=1.20+1e-8 for v in scales)
+        if c==c0: assert occupancy[0]>.99 and occupancy[1]==0
+        elif c==c1: assert occupancy[1]>.99 and occupancy[0]==0
+        else: assert min(occupancy)>.18
+        assert 78<=82 and (host-w)/2+x>=-1e-8 and (host-w)/2+x+lensw<=host+1e-8
 # Quarantine all active contacts until actual terminal events. This model is
 # separate from slider geometry so we can test contact interleavings.
 class ContactGate:
@@ -161,4 +227,4 @@ for _ in range(20000):
         else:a.move(p,valid=event!=3)
     a.end((rng.uniform(-100,300),rng.uniform(-100,180)))
     assert len(a.action)<=1 and a.lens is None
-print("Compact UIKit-input source guards + 6.3 P1 vertical-turn and contact quarantine directed cases + 20,000 transition-model sequences passed (not UIKit execution).")
+print("V65 continuous reversal, held lens/occupancy, fresh release/cancel rounds, 6.3 P1 vertical and contact quarantine, 845 widths x 3 lens positions, 20,000 transition-model sequences passed (not UIKit execution).")

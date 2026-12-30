@@ -53,7 +53,7 @@ static void MCDMarkScopedDirty(UITableView *table,BOOL reload);
 static void MCDHomeEarlyPass(UITableView *t);
 static void MCDMineLayoutReview(UITableView *t);
 static void MCDRestoreHomeTableObservation(void){
-    MCDRestoreHomeScroll();MCDReleaseEarlyHome();
+    MCDReleaseEarlyHome();
     UITableView *table=MCDHomeScopedTable;
     MCDHomeScopedTable=nil;MCDHomeScopedSource=nil;MCDHomeScopedDelegate=nil;
     MCDHomeScopedVerified=NO;

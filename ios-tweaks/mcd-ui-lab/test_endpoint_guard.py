@@ -343,22 +343,22 @@ assert "containsIndex:0" not in main
 assert "return [MCDMyEnabled containsIndex:1]&&[MCDMyEnabled containsIndex:2];" in main
 print("V64 retired badge-hide ID, legacy persistence migration and native wide badge preserved")
 assert '@"homeScrollLock":@(MCDHomeScrollEnabled)' in settings
-assert 'if(tag==12){MCDHomeScrollEnabled=on;if(!on)MCDRestoreHomeScroll();}' in settings
+assert 'if(tag==12){MCDHomeScrollEnabled=on;MCDHomeScrollTopAttempts=nil;if(!on)MCDRestoreHomeScroll();}' in settings
 assert '@"首页禁止纵向滚动"' in settings
 lock=main.rsplit("static void MCDApplyHomeScroll(",1)[1].split("\n}",1)[0]
-ordered(lock,"root!=MCDRetainedHomeRoot","!MCDShortcutsApplied","MCDSafeEndpointRoot(w,root)","!MCDAtHome(w,root)","_tableView","MCDGuardOwned","!MCDHomeScrollKnownRows(table)","MCDHomeScrollOwned=table","table.scrollEnabled=NO")
-assert "_topFloatView" in lock and "setContentOffset" not in lock
+ordered(lock,"root!=MCDRetainedHomeRoot","MCDSafeEndpointRoot(w,root)","_tableView","table.panGestureRecognizer","mcd_home_scroll_top","!MCDHomeState(w,root,NO)","MCDHomeScrollOwned=table","pan.enabled=NO")
+assert "table.scrollEnabled=NO" not in lock
+assert "![MCDHomeScrollTopAttempts containsObject:table]" in lock and "animated:NO" in lock
+assert lock.index("if(MCDHomeScrollOwned==table&&!pan.enabled)")<lock.index("mcd_home_scroll_top")
+assert lock.index("if(!table.scrollEnabled)")<lock.index("setContentOffset")
 assert "if(top!=MCDRetainedHomeRoot||!MCDHomeScrollEnabled)MCDRestoreHomeScroll();" in main
 assert "MCDRestoreHomeScroll();MCDRestoreHomeTableObservation();MCDRestoreShortcuts();" in main
-assert "MCDVisualBound(v)&&v==record.cell.contentView" in main
-assert "mcd_home_scroll_row_allowed" in main
-assert "MCDHomeScrollVisibleBottom(table)" in main and "w.safeAreaLayoutGuide.layoutFrame" in main
-assert "MCDHomeScrollFooterMarker(footer)" in main and "我是有底线的" in main
-assert "table.dataSource==source&&table.delegate==delegate" in main
+assert "table.panGestureRecognizer==pan&&table.scrollEnabled&&!pan.enabled)pan.enabled=YES" in main
+assert "MCDHomeScrollKnownRows" not in main
 assert "table==MCDHomeScrollOwned)MCDRestoreHomeScroll()" in compact
 assert "initWithItems:@[@\"极简白卡\",@\"收藏卡片\"]" in settings
 assert "selection+1" in settings and "picker.selectedSegmentIndex=WideStyle==2?1:0" in settings
-print("V64 exact home scroll owner, safe row bounds, native floating bar gate and restoration passed")
+print("V65 exact homepage pan ownership, one-shot top reset and native restoration passed")
 menu=(base/"MCDMenuBanner.inc").read_text()
 assert '#include "MCDMenuBanner.inc"' in main
 assert '@"menuBanner":@(MCDMenuBannerEnabled)' in settings
@@ -656,7 +656,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 64" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 65" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -915,7 +915,7 @@ assert 'root_hold_child_keyboard' in refresh
 assert 'NSPointerArray weakObjectsPointerArray' in main
 
 # 6.3 P1: discard old identity snapshots and never resume SwiftUI on child.
-assert 'MCDMineShieldReset();MCDHomeEmblemPause();' in park
+assert 'MCDBadgeReturnParkReset(w,context);MCDHomeEmblemPause();' in park
 ordered(park,'MCD60AccountBoundary(actual)','MCDClearRetainedRootEffects()','MCDParkedNavigation=context')
 ready=tabs.split('static void MCDStandaloneFramesReady(void){',1)[1].split('\n}',1)[0]
 assert 'MCDParkRetainedChild(w)' in ready and 'MCDStandaloneSafeRoot(w,top)' in ready and 'MCDStandaloneAttemptSuspended' in ready
@@ -965,6 +965,13 @@ assert 'let lift = compact && !reduceMotion && (model.compactLensLifted || activ
 assert 'if compact && !reduceTransparency' in swift
 assert 'surface.glassEffect(.regular.interactive(true), in: Capsule())' in swift
 assert '.glassEffect(.regular, in:Capsule())' in swift
+assert '.glassEffect(.clear, in:Capsule())' in swift
+assert swift.index('.glassEffect(.clear, in:Capsule())') > swift.index('HStack(spacing: 0)',swift.index('let selectionFill = Capsule()'))
+assert 'selectionFill.frame(width:width,height:height,alignment:.leading)' in swift
+assert '1 + 0.20 * dragOccupancy' in swift and '.scaleEffect(artworkScale)' in swift
+assert 'let artworkSelected = activePreview ? dragOccupancy > 0.18 : selected' in swift
+assert 'if items.count == 2 { glassFrames = frames }' in swift
+assert 'let expectedX = (root.bounds.width-width)/2+4+CGFloat(frames.count)*slotWidth' in swift
 ordered(swift, 'func update(_ index: Int)', 'selection != index', 'selection = index', 'animationEpoch += 1', 'if items.count == 2', 'compactLensLifted = true', 'self.animationEpoch == epoch', 'self.compactLensLifted = false')
 ordered(swift, '.frame(width:pillWidth,height:pillHeight)', '.offset(x:pillX)', '.allowsHitTesting(false)', '.accessibilityHidden(true)', 'HStack(spacing: 0)', '.frame(width: slotWidth, height: height - 8)', 'MCDGlassFramesKey.self')
 assert 'guard model.glassFallback' in swift and 'view.bounds.insetBy(dx: -1, dy: -1).contains(rect)' in swift
@@ -980,12 +987,12 @@ def glass_geometry(host, count, temporal_lift, selected, drag=None, velocity=0, 
     lifted=compact and not reduce_motion and (temporal_lift or active)
     drag_stretch=1+min(0.20,abs(velocity)/6000)
     center = 4+slot*(selected+0.5) if not active else max(4+slot/2,min(width-4-slot/2,drag-(host-width)/2))
-    grow = max(1.13,drag_stretch if active else 1) if lifted else drag_stretch if active and not reduce_motion else 1
-    extra = 8 if lifted else 0
+    grow = max(1.28,min(1.35,drag_stretch+0.13) if active else 1) if lifted else drag_stretch if active and not reduce_motion else 1
+    extra = 12 if lifted else 0
     pillw = max(0,min(width-12+2*extra,max(0,slot-(2 if compact else 4))*grow))
     edge = -extra if lifted else 4 if compact else 5
     x=max(edge,min(width-pillw-edge,center-pillw/2))
-    return width,slot,pillw,x,64-(8 if compact else 10)+(12 if lifted else 0)
+    return width,slot,pillw,x,64-(8 if compact else 10)+(22 if lifted else 0)
 geometry_cases=0
 for host in range(180,1025):
     for count in (2,4,5):

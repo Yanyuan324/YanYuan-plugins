@@ -47,9 +47,14 @@ private final class MCDNativeTabState: ObservableObject {
     // the main queue, never inside the preference/layout pass itself.
     // Objective-C revalidates model, safe area, window and hit delivery.
     func noteFrames(_ frames: [Int: CGRect]) {
-        glassFrames = frames
+        // Full mode retains the original preference behavior. Compact
+        // mode publishes only complete legal measurements: the moving
+        // foreground lens can transiently trigger a partial preference
+        // pass, which must not destroy the independent hit-area proof.
+        // The host also checks compact measurements against current bounds.
+        if items.count != 2 { glassFrames = frames }
         guard glassFallback, frames.count == items.count,
-              frames != lastNotifiedFrames else { return }
+              items.count == 2 || frames != lastNotifiedFrames else { return }
         var lastMaxX = -CGFloat.greatestFiniteMagnitude
         var firstMinY: CGFloat?
         var firstHeight: CGFloat?
@@ -68,6 +73,8 @@ private final class MCDNativeTabState: ObservableObject {
             }
             lastMaxX = frame.maxX
         }
+        if items.count == 2 { glassFrames = frames }
+        guard frames != lastNotifiedFrames else { return }
         lastNotifiedFrames = frames
         let action = readyAction
         DispatchQueue.main.async { action?() }
@@ -246,44 +253,52 @@ private struct MCDGlassTabsView: View {
     @ObservedObject var model: MCDNativeTabState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    private func label(_ item: MCDNativeTabState.Item) -> some View {
+    private func label(_ item: MCDNativeTabState.Item, dragOccupancy: CGFloat) -> some View {
         let selected = model.selection == item.id
         let compact = model.items.count == 2
+        let activePreview = compact && model.draggingX != nil
+        // Tint is a visual preview under the moving lens, not the selected
+        // page. Both items can be tinted while the lens straddles the seam.
+        let artworkSelected = activePreview ? dragOccupancy > 0.18 : selected
         let lifted = compact && selected && model.compactLensLifted && !reduceMotion
+        let artworkScale: CGFloat = activePreview
+            ? (!reduceMotion ? 1 + 0.20 * dragOccupancy : 1)
+            : (lifted ? 1.055 : 1)
         return VStack(spacing: 2) {
             TimelineView(.animation(minimumInterval: 1/60, paused: reduceMotion || model.animatedIndex != item.id)) { timeline in
                 let phase = model.animatedIndex == item.id ? min(1, max(0,timeline.date.timeIntervalSince(model.animationStart)/0.62)) : 2
-                MCDBrandTabIcon(symbol:item.symbol,selected:selected,phase:phase,reduceMotion:reduceMotion)
-                    .scaleEffect(!reduceMotion && selected && phase < 1 ? 1+CGFloat(0.08*sin(Double.pi*phase)) : 1)
+                MCDBrandTabIcon(symbol:item.symbol,selected:artworkSelected,phase:activePreview ? 2 : phase,reduceMotion:reduceMotion)
+                    .scaleEffect(!activePreview && !reduceMotion && selected && phase < 1 ? 1+CGFloat(0.08*sin(Double.pi*phase)) : 1)
             }
             .frame(width: 32, height: 32)
             Text(item.title)
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                .font(.system(size: 11, weight: artworkSelected ? .semibold : .regular))
                 .foregroundStyle(compact
-                    ? (selected ? Color(red:0.66,green:0.37,blue:0.02) : Color.primary)
+                    ? (artworkSelected ? Color(red:0.66,green:0.37,blue:0.02) : Color.primary)
                     : (selected ? Color.primary : Color.secondary))
                 .lineLimit(1).minimumScaleFactor(0.75)
         }
-        // Scale artwork, not the verified hit rectangle.
-        .scaleEffect(lifted ? 1.055 : 1)
-        .animation(reduceMotion ? nil : .spring(response:0.28,dampingFraction:0.85), value:lifted)
+        // Scale symbol AND label in drawing only, never the measured frame.
+        // Direct tracking follows the finger, including stationary holds.
+        .scaleEffect(artworkScale)
+        .animation(reduceMotion || activePreview ? nil : .spring(response:0.28,dampingFraction:0.85), value:artworkScale)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
     }
-    @ViewBuilder private func glassButton(_ item: MCDNativeTabState.Item) -> some View {
+    @ViewBuilder private func glassButton(_ item: MCDNativeTabState.Item, dragOccupancy: CGFloat) -> some View {
         if model.items.count == 2 {
             // Compact interaction has one UIKit input owner, not a SwiftUI
             // Button/LongPress competing with an ancestor pan recognizer.
             // Keep independent accessibility actions on the passive artwork.
             if item.id == model.items.last?.id {
-                label(item)
+                label(item, dragOccupancy: dragOccupancy)
                     .accessibilityLabel(item.title)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
                     .accessibilityAction { model.request(item.id) }
                     .accessibilityAction(named: Text("插件设置")) { model.requestSettings(item.id) }
             } else {
-                label(item)
+                label(item, dragOccupancy: dragOccupancy)
                     .accessibilityLabel(item.title)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
@@ -292,7 +307,7 @@ private struct MCDGlassTabsView: View {
         } else if item.id == model.items.last?.id {
             // One exclusive gesture owns the physical touch; a successful
             // hold must never produce a subsequent ordinary tab activation.
-            label(item)
+            label(item, dragOccupancy: dragOccupancy)
                 .highPriorityGesture(LongPressGesture(minimumDuration: 0.8, maximumDistance: 12)
                     .exclusively(before: TapGesture())
                     .onEnded { result in
@@ -308,7 +323,7 @@ private struct MCDGlassTabsView: View {
                 .accessibilityAction { model.request(item.id) }
                 .accessibilityAction(named: Text("插件设置")) { model.requestSettings(item.id) }
         } else {
-            Button { model.request(item.id) } label: { label(item) }
+            Button { model.request(item.id) } label: { label(item, dragOccupancy: dragOccupancy) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(item.title)
                 .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
@@ -332,34 +347,15 @@ private struct MCDGlassTabsView: View {
             let idlePill = max(0,slotWidth-(compact ? 2 : 4))
             // Compact lens expands from its center with slight elastic
             // overshoot. Its geometry never alters the actual tab buttons.
-            let stretch: CGFloat = lift ? max(1.13,activeDrag ? model.dragStretch : 1) :
+            let stretch: CGFloat = lift ? max(1.28,activeDrag ? min(1.35,model.dragStretch+0.13) : 1) :
                 (activeDrag && !reduceMotion ? model.dragStretch : 1)
-            let overhang: CGFloat = lift ? 8 : 0
+            let overhang: CGFloat = lift ? 12 : 0
             let pillWidth = max(0,min(width-12+2*overhang,idlePill*stretch))
-            let pillHeight = height-(compact ? 8 : 10)+(lift ? 12 : 0)
+            let pillHeight = height-(compact ? 8 : 10)+(lift ? 22 : 0)
             let edge: CGFloat = lift ? -overhang : (compact ? 4 : 5)
             let pillX = max(edge,min(width-pillWidth-edge,center-pillWidth/2))
-            let surface = ZStack(alignment: .leading) {
-                if compact {
-                    // Background is one native glass surface; the selection
-                    // lens is rendered above it and below the original icons.
-                    Color.clear
-                        .frame(width:width,height:height)
-                        .glassEffect(.regular, in:Capsule())
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                ZStack {
-                    Capsule()
-                        .fill(Color.primary.opacity(reduceTransparency ? 0.17 : (lift ? 0.035 : 0.09)))
-                    if compact && !reduceTransparency {
-                        // A genuine system glass material during movement,
-                        // not a screenshot, fake blur or second tab bar.
-                        Color.clear
-                            .glassEffect(.regular, in:Capsule())
-                            .opacity(lift ? 1 : 0)
-                    }
-                }
+            let selectionFill = Capsule()
+                .fill(Color.primary.opacity(reduceTransparency ? 0.17 : (lift ? 0.025 : 0.09)))
                 .frame(width:pillWidth,height:pillHeight)
                 .offset(x:pillX)
                 .animation(reduceMotion || activeDrag ? nil : .spring(response:0.32,dampingFraction:0.86), value:model.selection)
@@ -367,9 +363,30 @@ private struct MCDGlassTabsView: View {
                 .animation(reduceMotion || activeDrag ? nil : .spring(response:0.30,dampingFraction:0.82), value:lift)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+            let surface = ZStack(alignment: .leading) {
+                if compact {
+                    Color.clear
+                        .frame(width:width,height:height)
+                        .glassEffect(.regular, in:Capsule())
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    // The lifted artwork may exceed the base capsule, but
+                    // its fixed layout envelope never changes button frames.
+                    selectionFill.frame(width:width,height:height,alignment:.leading)
+                } else {
+                    selectionFill
+                }
                 HStack(spacing: 0) {
                     ForEach(model.items) { item in
-                        glassButton(item)
+                        let itemSlot = model.items.firstIndex(where: { $0.id == item.id }) ?? 0
+                        let itemCenter = 4 + slotWidth * (CGFloat(itemSlot)+0.5)
+                        // The glyph/label occupies roughly 40pt centered in
+                        // the slot. Preview color and scale fall off with the
+                        // moving lens's actual overlap of that visual region.
+                        let halfArtwork = min(20,slotWidth*0.25)
+                        let overlap = max(0,min(itemCenter+halfArtwork,pillX+pillWidth)-max(itemCenter-halfArtwork,pillX))
+                        let occupancy = compact && activeDrag && halfArtwork > 0 ? min(1,overlap/(2*halfArtwork)) : 0
+                        glassButton(item,dragOccupancy:occupancy)
                             .frame(width: slotWidth, height: height - 8)
                             .background {
                                 GeometryReader { child in
@@ -380,6 +397,25 @@ private struct MCDGlassTabsView: View {
                     }
                 }
                 .padding(4)
+                if compact && !reduceTransparency {
+                    // The lifted CLEAR native lens is now ABOVE the glyphs
+                    // (not behind them). It samples the actual drawn content
+                    // beneath, while explicit artwork scale gives the
+                    // magnification cue even on a uniform gray backdrop.
+                    Color.clear
+                        .frame(width:pillWidth,height:pillHeight)
+                        .glassEffect(.clear, in:Capsule())
+                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.34),lineWidth:0.75) }
+                        .shadow(color:Color.black.opacity(lift ? 0.10 : 0),radius:4,x:0,y:2)
+                        .opacity(lift ? 1 : 0)
+                        .offset(x:pillX)
+                        .animation(reduceMotion || activeDrag ? nil : .spring(response:0.32,dampingFraction:0.86), value:model.selection)
+                        .animation(reduceMotion || activeDrag ? nil : .spring(response:0.32,dampingFraction:0.82), value:activeDrag)
+                        .animation(reduceMotion || activeDrag ? nil : .spring(response:0.30,dampingFraction:0.82), value:lift)
+                        .frame(width:width,height:height,alignment:.leading)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
             Group {
                 if compact {
@@ -425,14 +461,24 @@ private struct MCDNativeTabsView: View {
 @available(iOS 26.0, *)
 @MainActor
 private final class MCDCompactTabInput: UIView {
+    private final class Contact {
+        weak var touch: UITouch?
+        init(_ touch: UITouch) { self.touch = touch }
+    }
     weak var owner: MCDSwiftNativeTabsHost?
     private var trackedTouch: UITouch?
     // Track ALL input contacts, not just the primary one. Once two fingers
     // participate, quarantine the entire sequence until every contact ends
     // or is explicitly cancelled, even if the original primary leaves first.
-    private var activeTouches: Set<UITouch> = []
+    // Weak contact identities allow a terminal touch UIKit deallocates
+    // during a host interruption to disappear; a still-held finger remains
+    // in quarantine. UIKit, not this view, owns active touch lifetimes.
+    private var activeTouches: [ObjectIdentifier: Contact] = [:]
     private var quarantined = false
     private var frames: [CGRect] = []
+    private weak var gestureWindow: UIWindow?
+    private var gestureWindowRect = CGRect.zero
+    private var horizontalExcursion: CGFloat = 0
     private var slot = 0
     private var start = CGPoint.zero
     private var previous = CGPoint.zero
@@ -449,6 +495,9 @@ private final class MCDCompactTabInput: UIView {
         epoch += 1
         trackedTouch = nil
         frames = []
+        gestureWindow = nil
+        gestureWindowRect = .zero
+        horizontalExcursion = 0
         dragging = false
         quarantined = !activeTouches.isEmpty
         consumed = quarantined
@@ -464,8 +513,22 @@ private final class MCDCompactTabInput: UIView {
         }
     }
     @objc private func willResignActive(_ notification: Notification) { cancelCurrentTouch() }
+    private func sameRect(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX-b.minX) <= 1.5 && abs(a.minY-b.minY) <= 1.5 &&
+        abs(a.maxX-b.maxX) <= 1.5 && abs(a.maxY-b.maxY) <= 1.5
+    }
     private func stillValid() -> Bool {
-        trackedTouch != nil && owner?.compactInputFrames() == frames
+        guard trackedTouch != nil, let owner, let window = gestureWindow,
+              let wrapper = owner.viewIfLoaded, wrapper.window === window,
+              sameRect(gestureWindowRect,wrapper.convert(wrapper.bounds,to:window)),
+              let current = owner.compactInputFrames(), frames.count == 2,
+              current.count == frames.count else { return false }
+        // Ignore harmless subpixel layout jitter, but reject real frame/
+        // window changes. The stored rects keep the same gesture geometry.
+        return zip(frames,current).allSatisfy { sameRect($0.0,$0.1) }
+    }
+    private func removeContacts(_ touches: Set<UITouch>) {
+        for touch in touches { activeTouches.removeValue(forKey:ObjectIdentifier(touch)) }
     }
     private func abortSequence() {
         let wasDragging = dragging
@@ -479,12 +542,21 @@ private final class MCDCompactTabInput: UIView {
         // UIKit may report a terminal phase when a detached/background
         // view missed the corresponding callback. Prune TERMINAL contacts
         // only, never a still-held contact just because its primary ended.
-        activeTouches = Set(activeTouches.filter { $0.phase != .ended && $0.phase != .cancelled })
+        activeTouches = activeTouches.filter { entry in
+            guard let touch = entry.value.touch else { return false }
+            return touch.phase != .ended && touch.phase != .cancelled
+        }
+        // A UIKit .began on a previously released/reused object identifies
+        // a new contact, not a resurrection of its old quarantined sequence.
+        // Never remove another still-held contact to admit this one.
+        for touch in touches where touch.phase == .began && trackedTouch !== touch {
+            activeTouches.removeValue(forKey:ObjectIdentifier(touch))
+        }
         if activeTouches.isEmpty {
             if trackedTouch != nil || quarantined { cancelCurrentTouch() }
             quarantined = false
         }
-        activeTouches.formUnion(touches)
+        for touch in touches { activeTouches[ObjectIdentifier(touch)] = Contact(touch) }
         guard trackedTouch == nil, !quarantined, activeTouches.count == 1,
               touches.count == 1 else {
             abortSequence()
@@ -492,12 +564,15 @@ private final class MCDCompactTabInput: UIView {
         }
         guard let touch = touches.first,
               let owner, let measured = owner.compactInputFrames(),
-              let selected = owner.compactSelectedSlot(),
+              let selected = owner.compactSelectedSlot(), let window = owner.view.window,
               measured.count == 2, measured.indices.contains(selected) else { abortSequence(); return }
         let point = touch.location(in: owner.view)
         guard let i = measured.firstIndex(where: { $0.contains(point) }) else { abortSequence(); return }
         trackedTouch = touch
         frames = measured
+        gestureWindow = window
+        gestureWindowRect = owner.view.convert(owner.view.bounds,to:window)
+        horizontalExcursion = 0
         slot = i
         start = point
         previous = point
@@ -529,6 +604,12 @@ private final class MCDCompactTabInput: UIView {
         guard stillValid(), let owner else { abortSequence(); return }
         let point = touch.location(in: owner.view)
         let dx = point.x-start.x, dy = point.y-start.y
+        // Reject a true vertical-lane departure even in the first coalesced
+        // movement event. The same trajectory must not depend on sampling.
+        if abs(dy) > 24 {
+            abortSequence()
+            return
+        }
         let horizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)
         if !dragging {
             if horizontal {
@@ -538,14 +619,8 @@ private final class MCDCompactTabInput: UIView {
                 abortSequence()           // vertical/ambiguous motion isn't a tap
                 return
             }
-        } else if !horizontal && (abs(dy) >= 8 || hypot(dx,dy) > 12) {
-            // A drag that turns into a substantial vertical/ambiguous
-            // gesture is cancelled even inside the visual tolerance band.
-            // Near-origin horizontal reversal may continue, but release
-            // independently requires net horizontal movement.
-            abortSequence()
-            return
-        }
+        } // Once horizontal intent is established, returning through the origin does not re-arbitrate.
+        if dragging { horizontalExcursion = max(horizontalExcursion,abs(dx)) }
         let dt = touch.timestamp-previousTime
         let velocity: CGFloat = dt > 0 ? (point.x-previous.x)/CGFloat(dt) : 0
         previous = point
@@ -559,7 +634,7 @@ private final class MCDCompactTabInput: UIView {
         owner.compactMoveDrag(point.x+dragAnchor, velocity:velocity)
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        activeTouches.subtract(touches)
+        removeContacts(touches)
         if quarantined || !activeTouches.isEmpty {
             abortSequence()
             if activeTouches.isEmpty || (trackedTouch.map { touches.contains($0) } ?? false) {
@@ -581,7 +656,12 @@ private final class MCDCompactTabInput: UIView {
         let bounds = frames.reduce(CGRect.null) { $0.union($1) }
         let dx = point.x-start.x, dy = point.y-start.y
         let netHorizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)
-        let target: Int? = netHorizontal && point.y >= bounds.minY-24 && point.y <= bounds.maxY+24
+        // A real back-and-forth drag may finish near its first touch rather
+        // than have a large NET dx. Allow that only after an unmistakable
+        // horizontal excursion, and with a tight vertical release lane.
+        let returnedNearOrigin = horizontalExcursion >= 24 && abs(dx) <= 12 && abs(dy) <= 12
+        let target: Int? = abs(dy) <= 24 && (netHorizontal || returnedNearOrigin) &&
+            point.y >= bounds.minY-24 && point.y <= bounds.maxY+24
             ? frames.indices.min(by: { abs(frames[$0].midX-point.x-dragAnchor) < abs(frames[$1].midX-point.x-dragAnchor) })
             : nil
         // Clear first; model.endDrag clears its own visual state before any
@@ -589,6 +669,9 @@ private final class MCDCompactTabInput: UIView {
         epoch += 1
         trackedTouch = nil
         frames = []
+        gestureWindow = nil
+        gestureWindowRect = .zero
+        horizontalExcursion = 0
         dragging = false
         consumed = false
         quarantined = false
@@ -598,7 +681,7 @@ private final class MCDCompactTabInput: UIView {
         }
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        activeTouches.subtract(touches)
+        removeContacts(touches)
         // A cancellation is terminal for those contacts, not permission to
         // start a new gesture while another contact is still held down.
         cancelCurrentTouch()
@@ -804,6 +887,16 @@ final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegat
         var firstHeight: CGFloat?
         for item in model.items {
             guard let frame = model.glassFrames[item.id] else { return nil }
+            if usesCompactInput {
+                // This only validates the real measured rectangles against
+                // the fixed compact drawing layout; it never invents hit
+                // areas. A resized host must supply fresh measurements.
+                let width = min(max(0,root.bounds.width-24),202)
+                let slotWidth = (width-8)/2
+                let expectedX = (root.bounds.width-width)/2+4+CGFloat(frames.count)*slotWidth
+                guard abs(frame.minX-expectedX) <= 2, abs(frame.width-slotWidth) <= 2,
+                      abs(frame.midY-root.bounds.midY) <= 2, abs(frame.height-56) <= 2 else { return nil }
+            }
             let rect = root.convert(frame, to: view)
             guard rect.minX.isFinite, rect.minY.isFinite,
                   rect.width.isFinite, rect.height.isFinite,
