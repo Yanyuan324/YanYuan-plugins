@@ -1,5 +1,5 @@
 // Drawing only, installed after WideSame + WideHits. No additional UIView.
-static NSInteger WideStyle=1; // 0 = V34, 1 = white, 2 = collector
+static NSInteger WideStyle=1; // 0 = native safety fallback only; 1 = white, 2 = collector
 static CALayer *WideArt;
 static __weak UIImage *WideSource;
 static NSArray *WideStamp;

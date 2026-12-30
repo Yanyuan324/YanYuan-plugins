@@ -317,7 +317,7 @@ for section, items in groups:
     ids=[int(n) for n in re.findall(r"@(\d+)",items)]
     assert len(ids)==len(set(ids))
     switchids.extend(ids)
-assert sorted(switchids)==sorted([1,2,3,4,8,9,10,11,20,21,22,200]+list(range(100,104))+[117])
+assert sorted(switchids)==sorted([1,2,3,4,8,9,10,11,12,20,21,22,23,200]+list(range(101,104))+[117])
 services=re.search(r"self.servicesExpanded\?@\[([^\]]+)\]:@\[@208\]",mapping)
 assert services and [int(n) for n in re.findall(r"@(\d+)",services.group(1))]==[208]+list(range(104,117))
 assert "self.servicesExpanded=!self.servicesExpanded" in settings
@@ -328,8 +328,57 @@ assert "MCDMyLabels()[kind]" in settings
 assert "path.row-1" not in settings
 assert "self.advancedExpanded=!self.advancedExpanded" in settings
 assert "还原全部设置？" in settings
-# All setting persistence and value-change handlers are unchanged by the UI regrouping.
+# All active IDs stay stable after retiring badge-hide ID 100.
 print("V43 stable IDs, six groups, collapsed maintenance and reset confirmation passed")
+# V64 candidate: native badge remains visible; retain ID 0 for card recognition only.
+assert "@100" not in mapping
+assert "if(tag==100)return;" in settings
+assert "tag>=100&&tag<=117" not in settings
+assert "if(mcd_my_hide_kind_allowed(idx))[my addObject:@(idx)]" in settings
+assert "[x integerValue]>0&&mcd_my_hide_kind_allowed([x unsignedIntegerValue])" in settings
+assert "[list containsObject:@0]" in settings
+assert "if(!mcd_my_hide_kind_allowed(kind)||![MCDMyEnabled containsIndex:kind])return NO;" in main
+assert "我的徽章始终保留" in settings
+assert "containsIndex:0" not in main
+assert "return [MCDMyEnabled containsIndex:1]&&[MCDMyEnabled containsIndex:2];" in main
+print("V64 retired badge-hide ID, legacy persistence migration and native wide badge preserved")
+assert '@"homeScrollLock":@(MCDHomeScrollEnabled)' in settings
+assert 'if(tag==12){MCDHomeScrollEnabled=on;if(!on)MCDRestoreHomeScroll();}' in settings
+assert '@"首页禁止纵向滚动"' in settings
+lock=main.rsplit("static void MCDApplyHomeScroll(",1)[1].split("\n}",1)[0]
+ordered(lock,"root!=MCDRetainedHomeRoot","!MCDShortcutsApplied","MCDSafeEndpointRoot(w,root)","!MCDAtHome(w,root)","_tableView","MCDGuardOwned","!MCDHomeScrollKnownRows(table)","MCDHomeScrollOwned=table","table.scrollEnabled=NO")
+assert "_topFloatView" in lock and "setContentOffset" not in lock
+assert "if(top!=MCDRetainedHomeRoot||!MCDHomeScrollEnabled)MCDRestoreHomeScroll();" in main
+assert "MCDRestoreHomeScroll();MCDRestoreHomeTableObservation();MCDRestoreShortcuts();" in main
+assert "MCDVisualBound(v)&&v==record.cell.contentView" in main
+assert "mcd_home_scroll_row_allowed" in main
+assert "MCDHomeScrollVisibleBottom(table)" in main and "w.safeAreaLayoutGuide.layoutFrame" in main
+assert "MCDHomeScrollFooterMarker(footer)" in main and "我是有底线的" in main
+assert "table.dataSource==source&&table.delegate==delegate" in main
+assert "table==MCDHomeScrollOwned)MCDRestoreHomeScroll()" in compact
+assert "initWithItems:@[@\"极简白卡\",@\"收藏卡片\"]" in settings
+assert "selection+1" in settings and "picker.selectedSegmentIndex=WideStyle==2?1:0" in settings
+print("V64 exact home scroll owner, safe row bounds, native floating bar gate and restoration passed")
+menu=(base/"MCDMenuBanner.inc").read_text()
+assert '#include "MCDMenuBanner.inc"' in main
+assert '@"menuBanner":@(MCDMenuBannerEnabled)' in settings
+assert "case 23:title=" in settings
+for cls in ("MCDProductListViewController","MCDDTProductListViewController","MCDProductListContentView","MCDDTProductListContentView","MCDProductListBanner","MCDCategoryListView","MCDProductListTableView"):
+    assert cls in menu,cls
+for field in ("_contentView","_banner","_categoryList","_productList","_topView"):
+    assert field in menu,field
+ordered(menu,"if(!exact)","MCDMenuBannerFrameLayout","mcd_menu_banner_delta","MCDMenuBannerNewStripSafe","newC=CGRectMake","newP=CGRectMake","category.frame=newC;product.frame=newP;banner.hidden=YES")
+assert "cr.size.height+delta" in menu and "pr.size.height+delta" in menu
+assert "MCDMenuEqualRect(category.frame,MCDMenuAppliedCategory)" in menu
+assert "MCDMenuEqualRect(product.frame,MCDMenuAppliedProduct)" in menu
+assert "CGRectGetMinY(category.frame)>=liveEnd-0.5&&CGRectGetMinY(product.frame)>=liveEnd-0.5" in menu
+assert "CGFloat liveEnd=CGRectGetMaxY(banner.frame);" in menu
+assert "MCDMenuRestorePending" in menu and "MCDMenuRestoreFrame" in menu
+assert "MCDMenuTopView==top" in menu and "MCDMenuOriginalTop" in menu
+assert "MCDSensitiveController(root)" in menu
+for forbidden in ("NSURL", "setDataSource:", "setDelegate:", "setContentOffset", "reloadData", "beginUpdates", "endUpdates", "removeFromSuperview"):
+    assert forbidden not in menu,forbidden
+print("V64 exact standalone menu banner pair, no-gap geometry and reversible frame ownership passed")
 
 assert "MCD_HAS_EMBEDDED_SKIN" in skin and "freeWhenDone:NO" in skin
 print("V43 embedded asset fallback decodes immutable bytes without network or cache dependency")
@@ -607,7 +656,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 63" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 64" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -902,11 +951,11 @@ assert "labels.count==3" not in coupon_labels
 assert all(x in coupon_labels for x in ("MCD_COUPON_TODAY","MCD_COUPON_TOMORROW","MCD_COUPON_AFTER_TOMORROW","budget&&mcd_coupon_dates_match(dateMask)"))
 ordered(body,"if(![MCDMyEnabled containsIndex:17])","MCDMyCouponShape(table.window,cell)","if(coupon)return CGRectZero","if(!coupon)return CGRectZero","mcd_mine_visible_coupon_cut","if(!isfinite(couponCut))return CGRectZero","cut=MAX(cut,couponCut)")
 shield_begin=presentation.split("static void MCDMineShieldBegin(",1)[1].split("\n}",1)[0]
-ordered(shield_begin,"if(reload&&!hidesCoupon)","if(MCDMineShieldTable==table)MCDMineShieldDrop(5);","return;","CGRect body=reload?")
+ordered(shield_begin,"if(!hidesCoupon)","if(MCDMineShieldTable==table)MCDMineShieldDrop(5);","return;","CGRect body=reload?")
 assert "MCDMineVerifiedHidesCoupon==hidesCoupon" in shield_begin
 assert "CGRectEqualToRect(MCDMineVerifiedBody,body)" in shield_begin
 assert "if(![MCDMyEnabled containsIndex:17]){MCDMineShieldDrop(5);return;}" in presentation
-print("V62 two/three-date coupon guard, live safe body clip and reload-safe shield passed")
+print("V64 two/three-date coupon guard; visible coupon mode never creates an opaque body shield")
 
 # V63: compact geometry is visual only; full navigation mode and measured
 # hits remain unchanged. The single selection lens never intercepts touches.

@@ -19,7 +19,7 @@ static NSString *MCDLogExportPath(void){
     return [NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"MCDUILab-diagnostic-export.txt"];
 }
 static dispatch_queue_t MCDLogDiskQueue(void){
-    if(!MCDLogQueue)MCDLogQueue=dispatch_queue_create("mcd.diagnostic.v63",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
+    if(!MCDLogQueue)MCDLogQueue=dispatch_queue_create("mcd.diagnostic.v64",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
     return MCDLogQueue;
 }
 // Disk queue only. Retain the original session timestamp when trimming.
@@ -105,7 +105,7 @@ static void MCDLogRecord(NSString *event,id object,NSInteger a,NSInteger b,NSInt
 static void MCDLogBegin(BOOL cold){
     MCDLogRecording=YES;MCDLogZero=CACurrentMediaTime();MCDLogSeq=0;
     [MCDLogLast removeAllObjects];
-    MCDLogAppend([NSString stringWithFormat:@"# session epoch=%lld build=63",(long long)NSDate.date.timeIntervalSince1970]);
+    MCDLogAppend([NSString stringWithFormat:@"# session epoch=%lld build=64",(long long)NSDate.date.timeIntervalSince1970]);
     MCDLogAppend([NSString stringWithFormat:@"%llu 0 %@ id=0 cls=- a=0 b=0 c=0",++MCDLogSeq,cold?@"constructor":@"log_start"]);
 }
 static void MCDLogLoadEarly(void){
@@ -141,7 +141,7 @@ static NSString *MCDLogSnapshotText(void){
     dispatch_sync(MCDLogDiskQueue(),^{
         contents=MCDLogPruned([NSString stringWithContentsOfFile:MCDLogFilePath() encoding:NSUTF8StringEncoding error:nil]?:@"");
     });
-    return [NSString stringWithFormat:@"MCDUILab diagnostic log v56 recording=%d\n%@\nfields: page_event a=page(0 home/1 mine/2 tabs) b=event enum; mine_list_* a=mapped b=hidden c=invalid or reason; observe_stop a=page b=reason c=cards-only(1); marketing_role_hide a=section b=row c=was-visible; mine_item_restore a=kind b=reason mask (1 target,2 eligibility,4 ownership) c=hidden; skin_image_replaced a=pane(0/1/header2) b=prior ownership c=had image; badge_restore_layout a=intact b=repaired c=hits; mine_map_row a=kind b=section c=row; mine_list_invalidated c=1 reload/2 data source/3 reconfigure/4 batch/5 other; marketing_role_reject a=1 table/2 path/3 geometry; cold_frame_mask a=missing enabled bits 1 marketing 2 yellow 4 shortcuts 8 skin 16 tabs; cover_end a=1 ready/2 leave/3 resign/4 timeout b=duration ms; home_frame_state a=model hidden missing b=presentation exposed bits 1 marketing 2 yellow 4 shortcuts c=1 skin canvas missing 2 header cover missing 4 shield present; mine_frame_state a=missing readiness b=prize/wallet presentation bits c=shield present; mine_header_state a=profile height b=body cut c=cover intersects header(1 error); mine_body_clip a=profile height b=body cut c=body height\n",MCDLogRecording,contents];
+    return [NSString stringWithFormat:@"MCDUILab diagnostic log v56 recording=%d\n%@\nfields: page_event a=page(0 home/1 mine/2 tabs) b=event enum; mine_list_* a=mapped b=hidden c=invalid or reason; observe_stop a=page b=reason c=cards-only(1); marketing_role_hide a=section b=row c=was-visible; mine_item_restore a=kind b=reason mask (1 target,2 eligibility,4 ownership) c=hidden; skin_image_replaced a=pane(0/1/header2) b=prior ownership c=had image; badge_restore_layout a=intact b=repaired c=hits; mine_map_row a=kind b=section c=row; mine_list_invalidated c=1 reload/2 data source/3 reconfigure/4 batch/5 other; marketing_role_reject a=1 table/2 path/3 geometry; cold_frame_mask a=missing enabled bits 1 marketing 2 yellow 4 shortcuts 8 skin 16 tabs; cover_end a=1 ready/2 leave/3 resign/4 timeout/5 first touch or safe clip exit b=duration ms; home_frame_state a=model hidden missing b=presentation exposed bits 1 marketing 2 yellow 4 shortcuts c=1 skin canvas missing 2 header cover missing 4 shield present; mine_frame_state a=missing readiness b=prize/wallet presentation bits c=shield present; mine_header_state a=profile height b=body cut c=cover intersects header(1 error); mine_body_clip a=profile height b=body cut c=body height\n",MCDLogRecording,contents];
 }
 static NSURL *MCDLogExportURL(void){
     NSString *text=MCDLogSnapshotText();

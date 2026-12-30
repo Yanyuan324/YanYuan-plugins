@@ -10,21 +10,77 @@
     return [self pointInside:p withEvent:event]?self:nil;
 }
 @end
+// V64 launch handoff: one cover is composed with the first exact tab
+// root, before that view can appear. Window notifications can only promote
+// this same cover; they must never create another late white frame.
 static MCDLab55Surface *MCDColdCover;
 static CADisplayLink *MCDColdCoverLink;
+static __weak UIView *MCDColdCoverHost;
 static __weak UIWindow *MCDColdCoverWindow;
 static __weak UIViewController *MCDColdCoverRoot;
 static __weak UITabBarController *MCDColdCoverTabs;
-static CFTimeInterval MCDColdCoverStart;
-static BOOL MCDColdCoverConsumed;
+static __weak UITabBarController *MCDColdInitialTabs;
+static CFTimeInterval MCDColdCoverStart,MCDColdPrelaunchAt;
+static BOOL MCDColdCoverConsumed,MCDColdInitialTabsSeen,MCDColdInitialHomeWillAppear;
+static BOOL MCDColdInitialVisibleLayoutSeen;
+static BOOL MCDColdPrelaunchOptIn;
 static unsigned MCDColdCoverStable;
 static NSInteger MCDColdLastMask=-1;
 static void MCDColdCoverDrop(NSInteger reason){
     if(!MCDColdCover)return;
     MCDLogRecord(@"cold_cover_end",MCDColdCoverRoot,reason,(NSInteger)llround((CACurrentMediaTime()-MCDColdCoverStart)*1000),MCDColdLastMask,NO);
     [MCDColdCoverLink invalidate];MCDColdCoverLink=nil;
-    [MCDColdCover removeFromSuperview];MCDColdCover=nil;MCDColdCoverWindow=nil;
+    [MCDColdCover removeFromSuperview];MCDColdCover=nil;MCDColdCoverHost=nil;MCDColdCoverWindow=nil;
     MCDColdCoverRoot=nil;MCDColdCoverTabs=nil;MCDColdCoverConsumed=YES;
+}
+@interface MCDLab64LaunchSurface : MCDLab55Surface
+@end
+@implementation MCDLab64LaunchSurface
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // A real user touch can fail open immediately. Do not replay that
+    // touch onto a hidden original ordering/navigation control.
+    if(self==MCDColdCover&&touches.count&&event)MCDColdCoverDrop(5);
+}
+@end
+static BOOL MCDColdCoverEnabled(void){
+    if(!MCDPreferencesLoaded)return MCDColdPrelaunchOptIn;
+    return !MCDSkinCapturePending&&(MCDMarketingEnabled||MCDYellowEnabled||
+        MCDShortcutsEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled||
+        MCDTwoTabEnabled||MCDStandaloneEnabled);
+}
+static BOOL MCDColdCoverEnvironmentSafe(void){
+    return NSThread.isMainThread&&MCDColdCoverEnabled()&&!MCDArmed&&!MCDKeyboard&&!MCDMenuPending&&
+        !MCDSettings.presentingViewController&&!MCDSettings.isBeingPresented&&!MCDSettings.isBeingDismissed&&
+        !UIAccessibilityIsVoiceOverRunning()&&!UIAccessibilityIsSwitchControlRunning()&&
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateBackground;
+}
+static BOOL MCDColdExactTabModel(UITabBarController *tabs,UIViewController *home){
+    if(!tabs||!home||tabs!=MCDColdInitialTabs||
+       object_getClass(tabs)!=MCDExactAppClass(@"MCDTabBarController",UITabBarController.class)||
+       object_getClass(home)!=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class)||
+       tabs.selectedIndex!=0||tabs.presentedViewController||tabs.presentingViewController||
+       home.presentedViewController||home.presentingViewController)return NO;
+    NSArray<UIViewController *> *entries=tabs.viewControllers;
+    if(entries.count!=4&&entries.count!=5)return NO;
+    UIViewController *first=entries.firstObject,*mine=MCDEarlyFirstRoot(entries.lastObject);
+    if(!mine||tabs.selectedViewController!=first||MCDEarlyFirstRoot(first)!=home||
+       first.presentedViewController||first.presentingViewController||
+       object_getClass(mine)!=MCDExactAppClass(@"MCDUserCenterViewController",UIViewController.class))return NO;
+    if([first isKindOfClass:UINavigationController.class]&&
+       ((UINavigationController *)first).topViewController!=home)return NO;
+    UIViewController *parent=tabs.parentViewController;
+    if(parent&&(![parent isKindOfClass:UINavigationController.class]||
+       ((UINavigationController *)parent).topViewController!=tabs||
+       parent.presentedViewController||parent.presentingViewController))return NO;
+    return YES;
+}
+static BOOL MCDColdWindowMatches(UIWindow *w,UITabBarController *tabs,UIViewController *home){
+    if(!w||w.windowLevel!=UIWindowLevelNormal||tabs.viewIfLoaded.window!=w||
+       w.windowScene.activationState==UISceneActivationStateBackground||
+       MCDTop(w.rootViewController)!=home)return NO;
+    UIViewController *root=w.rootViewController;
+    return root==tabs||([root isKindOfClass:UINavigationController.class]&&
+        ((UINavigationController *)root).topViewController==tabs&&tabs.parentViewController==root);
 }
 static NSInteger MCDColdReadyMask(void){
     NSInteger missing=0;
@@ -32,9 +88,55 @@ static NSInteger MCDColdReadyMask(void){
     if(MCDYellowEnabled&&(!MCDYellowApplied||!MCDYellowContent.hidden))missing|=2;
     if(MCDShortcutsEnabled&&(!MCDShortcutsApplied||!MCDShortcutsContent.hidden))missing|=4;
     if((MCDSkinEnabled&&(!MCDSkinPairLayer||!MCDSkinPairLayer.superlayer))||((MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinHeaderCoverValid()))missing|=8;
-    if(MCDStandaloneEnabled&&(!MCDStandalonePanel||MCDStandalonePending||!MCDColdTabs))missing|=16;
+    if(MCDStandaloneEnabled&&(!MCDStandalonePanel||MCDStandalonePending||!MCDColdTabs||
+       MCDStandalonePanel.superview!=MCDColdCoverTabs.viewIfLoaded||
+       MCDStandalonePanel.hidden||MCDStandalonePanel.alpha<0.95||!MCDStandalonePanel.userInteractionEnabled||
+       !MCDStandaloneNativeGone(MCDColdCoverTabs,MCDColdCoverWindow)))missing|=16;
     else if(MCDTwoTabEnabled&&!MCDStandaloneEnabled&&!MCDPreviewRow)missing|=16;
     return missing;
+}
+// Old call site remains useful: only move an already-composed cover onto
+// the exact window in one main-thread, no-animation transaction.
+static void MCDColdCoverConsider(UIWindow *w,UITabBarController *tabs,UIViewController *home){
+    if(!MCDColdCover||MCDColdCoverConsumed||tabs!=MCDColdCoverTabs||home!=MCDColdCoverRoot||
+       !MCDColdCoverEnvironmentSafe()||!MCDColdExactTabModel(tabs,home)||
+       !MCDColdWindowMatches(w,tabs,home)||CACurrentMediaTime()-MCDColdCoverStart>=0.95)return;
+    UIView *host=MCDColdCoverHost;
+    if(MCDColdCover.superview!=host||(host!=tabs.viewIfLoaded&&host!=w))return;
+    if(MCDColdCoverWindow&&MCDColdCoverWindow!=w)return;
+    if(host==w){MCDColdCoverWindow=w;return;}
+    [UIView performWithoutAnimation:^{
+        MCDColdCover.frame=w.bounds;
+        [w addSubview:MCDColdCover];
+    }];
+    MCDColdCoverHost=w;MCDColdCoverWindow=w;
+    MCDLogRecord(@"cold_cover_promote",home,0,0,0,NO);
+}
+static void MCDColdCoverRaise(void){
+    if(!MCDColdCover)return;
+    UITabBarController *tabs=MCDColdCoverTabs;
+    UIViewController *home=MCDColdCoverRoot;
+    if(CACurrentMediaTime()-MCDColdCoverStart>=0.95){MCDColdCoverDrop(4);return;}
+    if(!MCDColdCoverEnvironmentSafe()||!MCDColdExactTabModel(tabs,home)){
+        MCDColdCoverDrop(2);return;
+    }
+    UIWindow *w=tabs.viewIfLoaded.window;
+    if(MCDColdCoverWindow&&w!=MCDColdCoverWindow){MCDColdCoverDrop(2);return;}
+    if(w){
+        if(!MCDColdWindowMatches(w,tabs,home)){
+            // No cover on an unknown/presented page.
+            MCDColdCoverDrop(2);return;
+        }
+        MCDColdCoverConsider(w,tabs,home);
+    }else if(MCDColdCoverWindow){
+        MCDColdCoverDrop(2);return;
+    }
+    UIView *host=MCDColdCoverHost;
+    if(!host||MCDColdCover.superview!=host||
+       (host!=tabs.viewIfLoaded&&host!=MCDColdCoverWindow)){
+        MCDColdCoverDrop(2);return;
+    }
+    if(host.subviews.lastObject!=MCDColdCover)[host bringSubviewToFront:MCDColdCover];
 }
 @interface MCDLab55ColdClock : NSObject
 - (void)tick:(CADisplayLink *)link;
@@ -42,42 +144,133 @@ static NSInteger MCDColdReadyMask(void){
 @implementation MCDLab55ColdClock
 - (void)tick:(CADisplayLink *)link {
     if(link!=MCDColdCoverLink)return;
-    UIWindow *w=MCDColdCoverWindow;UIViewController *home=MCDColdCoverRoot;UITabBarController *tabs=MCDColdCoverTabs;
-    if(!w||!home||!tabs||MCDColdCover.superview!=w||tabs.selectedIndex!=0||
-       MCDTop(w.rootViewController)!=home||MCDArmed||MCDKeyboard||MCDMenuPending||
-       MCDSettings.presentingViewController||UIApplication.sharedApplication.applicationState==UIApplicationStateBackground){
-        MCDColdCoverDrop(2);return;
-    }
     CFTimeInterval elapsed=CACurrentMediaTime()-MCDColdCoverStart;
-    NSInteger mask=MCDColdReadyMask();
+    if(elapsed>=0.95){MCDColdCoverDrop(4);return;}
+    MCDColdCoverRaise();
+    if(!MCDColdCover||!MCDColdCoverWindow)return;
+    UIViewController *home=MCDColdCoverRoot;
+    NSInteger mask=MCDPreferencesLoaded?MCDColdReadyMask():31;
     if(mask!=MCDColdLastMask){
         MCDColdLastMask=mask;MCDLogRecord(@"cold_frame_mask",home,mask,0,0,NO);
     }
-    if(elapsed>=0.12&&mask==0){++MCDColdCoverStable;}else MCDColdCoverStable=0;
+    if(elapsed>=0.12&&mask==0&&UIApplication.sharedApplication.applicationState==UIApplicationStateActive)
+        ++MCDColdCoverStable;
+    else MCDColdCoverStable=0;
     if(MCDColdCoverStable>=3){MCDColdCoverDrop(1);return;}
-    if(elapsed>=0.95){MCDColdCoverDrop(4);return;}
-    if(w.subviews.lastObject!=MCDColdCover)[w bringSubviewToFront:MCDColdCover];
 }
 @end
-static void MCDColdCoverConsider(UIWindow *w,UITabBarController *tabs,UIViewController *home){
-    if(MCDColdCover||MCDColdCoverConsumed||!MCDColdStarted||CACurrentMediaTime()-MCDColdStarted>1.20||
-       !w||!tabs||!home||w.windowLevel!=UIWindowLevelNormal||tabs.selectedIndex!=0||
-       object_getClass(home)!=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class)||
-       MCDTop(w.rootViewController)!=home||MCDArmed||MCDKeyboard||MCDMenuPending||MCDSkinCapturePending||
-       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()||
-       UIApplication.sharedApplication.applicationState==UIApplicationStateBackground||
-       !(MCDMarketingEnabled||MCDYellowEnabled||MCDShortcutsEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled||MCDTwoTabEnabled||MCDStandaloneEnabled))return;
-    MCDLab55Surface *cover=[[MCDLab55Surface alloc] initWithFrame:w.bounds];
+static void MCDColdPrecompose(UITabBarController *tabs,UIViewController *home,BOOL firstWillAppear){
+    if(MCDColdCover||MCDColdCoverConsumed||!MCDColdPrelaunchAt||
+       CACurrentMediaTime()-MCDColdPrelaunchAt>1.20||
+       !MCDColdCoverEnvironmentSafe()||!MCDColdExactTabModel(tabs,home))return;
+    UIView *host=tabs.viewIfLoaded;UIWindow *w=host.window;
+    // Only exact initial load (not yet onscreen), or that same exact
+    // Home's first willAppear, BEFORE forwarding the original callback.
+    // A missed handoff fails open; no later scene/window event may create it.
+    if(!host||MCDColdInitialVisibleLayoutSeen||(w&&!w.hidden&&!firstWillAppear)||
+       (w&&!MCDColdWindowMatches(w,tabs,home)))return;
+    CGRect frame=host.bounds;
+    if(!isfinite(frame.size.width)||!isfinite(frame.size.height)||
+       frame.size.width<100||frame.size.height<100)return;
+    MCDLab55Surface *cover=[[MCDLab64LaunchSurface alloc] initWithFrame:frame];
     cover.backgroundColor=UIColor.whiteColor;cover.opaque=YES;cover.accessibilityElementsHidden=YES;
     cover.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-    // All normal user taps are blocked for at most 950ms, nil-event validation
-    // still reaches the native controls. Never block another app/page.
-    MCDColdCover=cover;MCDColdCoverWindow=w;MCDColdCoverRoot=home;MCDColdCoverTabs=tabs;
+    MCDColdCover=cover;MCDColdCoverHost=host;MCDColdCoverRoot=home;MCDColdCoverTabs=tabs;
     MCDColdCoverStart=CACurrentMediaTime();MCDColdCoverStable=0;MCDColdLastMask=-1;
-    [w addSubview:cover];
+    [UIView performWithoutAnimation:^{[host addSubview:cover];}];
     MCDColdCoverLink=[CADisplayLink displayLinkWithTarget:[MCDLab55ColdClock new] selector:@selector(tick:)];
     [MCDColdCoverLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    MCDLogRecord(@"cold_cover_begin",home,0,0,0,NO);
+    // Same 950ms budget even if the display link pauses in an inactive
+    // scene. A timer from the old cover cannot drop anything else.
+    __weak UIView *expected=cover;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,950*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(expected&&expected==MCDColdCover)MCDColdCoverDrop(4);
+    });
+    MCDLogRecord(@"cold_cover_begin",home,1,0,0,NO);
+    if(w)MCDColdCoverConsider(w,tabs,home);
+}
+// Exact IPA classes own these methods. Do not mutate an inherited UIKit
+// implementation even if a target build unexpectedly differs.
+static Method MCDColdOwnLifecycle(Class cls,SEL sel,unsigned arguments){
+    if(!cls)return NULL;
+    unsigned count=0;Method *methods=class_copyMethodList(cls,&count);Method found=NULL;
+    for(unsigned i=0;i<count;i++)if(method_getName(methods[i])==sel){found=methods[i];break;}
+    free(methods);
+    if(!found||method_getNumberOfArguments(found)!=arguments)return NULL;
+    char ret[8]={0};method_getReturnType(found,ret,sizeof(ret));if(ret[0]!='v')return NULL;
+    if(arguments==3){
+        char arg[8]={0};method_getArgumentType(found,2,arg,sizeof(arg));
+        if(arg[0]!='B'&&arg[0]!='c')return NULL;
+    }
+    return found;
+}
+static void MCDColdArmPrelaunch(NSDictionary *prefs){
+    // Constructor is already exact-bundle/version/build checked. Read
+    // flags only; no view loading, layout, image decode or UI allocation
+    // until the native first lifecycle invokes the scoped hooks.
+    if(!NSThread.isMainThread||MCDColdPrelaunchAt)return;
+    MCDColdPrelaunchOptIn=!MCDPreferenceFlag(prefs,@"skinPending")&&
+        (MCDPreferenceFlag(prefs,@"homeMarketing")||MCDPreferenceFlag(prefs,@"homeYellow")||
+         MCDPreferenceFlag(prefs,@"homeShortcuts")||MCDPreferenceFlag(prefs,@"skin")||
+         MCDPreferenceFlag(prefs,@"classicHeader")||MCDPreferenceFlag(prefs,@"tabsHide")||
+         MCDPreferenceFlag(prefs,@"standaloneGlass"));
+    if(!MCDColdPrelaunchOptIn)return;
+    Class tabClass=MCDExactAppClass(@"MCDTabBarController",UITabBarController.class);
+    Class homeClass=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class);
+    SEL loadSel=@selector(viewDidLoad),layoutSel=@selector(viewDidLayoutSubviews),appearSel=@selector(viewWillAppear:);
+    Method load=MCDColdOwnLifecycle(tabClass,loadSel,2);
+    Method layout=MCDColdOwnLifecycle(tabClass,layoutSel,2);
+    Method appear=MCDColdOwnLifecycle(homeClass,appearSel,3);
+    if(!load||!layout||!appear)return;
+    void(*originalLoad)(id,SEL)=(void(*)(id,SEL))method_getImplementation(load);
+    void(*originalLayout)(id,SEL)=(void(*)(id,SEL))method_getImplementation(layout);
+    void(*originalAppear)(id,SEL,BOOL)=(void(*)(id,SEL,BOOL))method_getImplementation(appear);
+    if(!originalLoad||!originalLayout||!originalAppear)return;
+    IMP loadHook=imp_implementationWithBlock(^(UITabBarController *tabs){
+        if(object_getClass(tabs)==tabClass&&NSThread.isMainThread&&!MCDColdInitialTabsSeen&&
+           CACurrentMediaTime()-MCDColdPrelaunchAt<=1.20&&
+           tabs.viewIfLoaded&&(!tabs.viewIfLoaded.window||tabs.viewIfLoaded.window.hidden)){
+            MCDColdInitialTabsSeen=YES;MCDColdInitialTabs=tabs;
+        }
+        originalLoad(tabs,loadSel);
+        if(tabs==MCDColdInitialTabs&&NSThread.isMainThread){
+            MCDColdPrecompose(tabs,MCDEarlyFirstRoot(tabs.viewControllers.firstObject),NO);
+            MCDColdCoverRaise();
+        }
+    });
+    IMP layoutHook=imp_implementationWithBlock(^(UITabBarController *tabs){
+        // Once an uncovered visible layout has begun, do not create a
+        // fresh cover in a later appearance/layout. Missing the first
+        // handoff is safer than flashing native -> white -> simplified.
+        if(tabs==MCDColdInitialTabs&&NSThread.isMainThread){
+            UIWindow *w=tabs.viewIfLoaded.window;
+            if(w&&!w.hidden)MCDColdInitialVisibleLayoutSeen=YES;
+        }
+        originalLayout(tabs,layoutSel);
+        if(tabs==MCDColdCoverTabs&&NSThread.isMainThread)MCDColdCoverRaise();
+    });
+    IMP appearHook=imp_implementationWithBlock(^(UIViewController *home,BOOL animated){
+        UITabBarController *tabs=nil;
+        if(object_getClass(home)==homeClass&&NSThread.isMainThread){
+            tabs=home.tabBarController;
+            if(tabs&&tabs==MCDColdInitialTabs&&!MCDColdInitialHomeWillAppear){
+                MCDColdInitialHomeWillAppear=YES;
+                MCDColdPrecompose(tabs,home,YES);
+            }
+        }
+        originalAppear(home,appearSel,animated);
+        if(tabs&&tabs==MCDColdCoverTabs)MCDColdCoverRaise();
+    });
+    if(!loadHook||!layoutHook||!appearHook){
+        if(loadHook)imp_removeBlock(loadHook);
+        if(layoutHook)imp_removeBlock(layoutHook);
+        if(appearHook)imp_removeBlock(appearHook);
+        return;
+    }
+    MCDColdPrelaunchAt=CACurrentMediaTime();
+    method_setImplementation(load,loadHook);
+    method_setImplementation(layout,layoutHook);
+    method_setImplementation(appear,appearHook);
 }
 // Mine table handoff. Cache only an in-memory snapshot of the *already
 // stabilized same table* so reloads can retain the previous visual. First
@@ -173,6 +366,7 @@ static void MCDMineShieldReset(void){
 @implementation MCDLab55MineClock
 - (void)tick:(CADisplayLink *)link {
     if(link!=MCDMineShieldLink)return;
+    if(![MCDMyEnabled containsIndex:17]){MCDMineShieldDrop(5);return;}
     UITableView *table=MCDMineShieldTable;
     if(!table||!MCDMineVisualContext(table.window,table)||table.superview!=MCDMineShield.superview){
         MCDMineShieldDrop(2);return;
@@ -205,9 +399,11 @@ static void MCDMineShieldReset(void){
 @end
 static void MCDMineShieldBegin(UITableView *table,BOOL reload){
     BOOL hidesCoupon=[MCDMyEnabled containsIndex:17];
-    // A native reload may insert/reorder the live coupon row. Never
-    // reuse a previously clipped viewport when promotions are visible.
-    if(reload&&!hidesCoupon){
+    // V64 real-device recording: with native coupons visible a gray
+    // body-only shield could obscure the already-rendered cards for up
+    // to 270ms after a tab switch. Do not install any optional opaque
+    // body cover in the visible-coupon mode, even on a non-reload visit.
+    if(!hidesCoupon){
         if(MCDMineShieldTable==table)MCDMineShieldDrop(5);
         if(MCDMineSnapshotTable==table){MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;}
         if(MCDMineVerifiedTable==table){MCDMineVerifiedTable=nil;MCDMineVerifiedBounds=CGRectZero;MCDMineVerifiedBody=CGRectZero;}

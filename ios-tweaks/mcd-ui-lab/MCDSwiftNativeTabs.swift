@@ -271,7 +271,25 @@ private struct MCDGlassTabsView: View {
         .contentShape(Rectangle())
     }
     @ViewBuilder private func glassButton(_ item: MCDNativeTabState.Item) -> some View {
-        if item.id == model.items.last?.id {
+        if model.items.count == 2 {
+            // Compact interaction has one UIKit input owner, not a SwiftUI
+            // Button/LongPress competing with an ancestor pan recognizer.
+            // Keep independent accessibility actions on the passive artwork.
+            if item.id == model.items.last?.id {
+                label(item)
+                    .accessibilityLabel(item.title)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
+                    .accessibilityAction { model.request(item.id) }
+                    .accessibilityAction(named: Text("插件设置")) { model.requestSettings(item.id) }
+            } else {
+                label(item)
+                    .accessibilityLabel(item.title)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAddTraits(model.selection == item.id ? .isSelected : [])
+                    .accessibilityAction { model.request(item.id) }
+            }
+        } else if item.id == model.items.last?.id {
             // One exclusive gesture owns the physical touch; a successful
             // hold must never produce a subsequent ordinary tab activation.
             label(item)
@@ -399,6 +417,194 @@ private struct MCDNativeTabsView: View {
         }
     }
 }
+// A 2-item glass bar has exactly one physical touch owner. The wrapper only
+// delivers initial touches in its existing, measured button rectangles. That
+// touch stays with this transparent UIView until ended/cancelled; SwiftUI
+// only draws the lens and icons. This avoids the one-shot UIPan shouldBegin
+// movement threshold and SwiftUI Button/LongPress arbitration in V63.
+@available(iOS 26.0, *)
+@MainActor
+private final class MCDCompactTabInput: UIView {
+    weak var owner: MCDSwiftNativeTabsHost?
+    private var trackedTouch: UITouch?
+    // Track ALL input contacts, not just the primary one. Once two fingers
+    // participate, quarantine the entire sequence until every contact ends
+    // or is explicitly cancelled, even if the original primary leaves first.
+    private var activeTouches: Set<UITouch> = []
+    private var quarantined = false
+    private var frames: [CGRect] = []
+    private var slot = 0
+    private var start = CGPoint.zero
+    private var previous = CGPoint.zero
+    private var previousTime: TimeInterval = 0
+    private var dragAnchor: CGFloat = 0
+    private var dragging = false
+    private var consumed = false
+    private var epoch = 0
+
+    // State is cleared before calling navigation/settings, because either
+    // action can synchronously rebind or remove this host.
+    func cancelCurrentTouch() {
+        let wasDragging = dragging
+        epoch += 1
+        trackedTouch = nil
+        frames = []
+        dragging = false
+        quarantined = !activeTouches.isEmpty
+        consumed = quarantined
+        if wasDragging { owner?.compactEndDrag(nil) }
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name:UIApplication.willResignActiveNotification, object:nil)
+        if window == nil { cancelCurrentTouch() }
+        else {
+            NotificationCenter.default.addObserver(self, selector:#selector(willResignActive(_:)),
+                name:UIApplication.willResignActiveNotification, object:nil)
+        }
+    }
+    @objc private func willResignActive(_ notification: Notification) { cancelCurrentTouch() }
+    private func stillValid() -> Bool {
+        trackedTouch != nil && owner?.compactInputFrames() == frames
+    }
+    private func abortSequence() {
+        let wasDragging = dragging
+        dragging = false
+        consumed = true
+        quarantined = !activeTouches.isEmpty
+        epoch += 1
+        if wasDragging { owner?.compactEndDrag(nil) }
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // UIKit may report a terminal phase when a detached/background
+        // view missed the corresponding callback. Prune TERMINAL contacts
+        // only, never a still-held contact just because its primary ended.
+        activeTouches = Set(activeTouches.filter { $0.phase != .ended && $0.phase != .cancelled })
+        if activeTouches.isEmpty {
+            if trackedTouch != nil || quarantined { cancelCurrentTouch() }
+            quarantined = false
+        }
+        activeTouches.formUnion(touches)
+        guard trackedTouch == nil, !quarantined, activeTouches.count == 1,
+              touches.count == 1 else {
+            abortSequence()
+            return
+        }
+        guard let touch = touches.first,
+              let owner, let measured = owner.compactInputFrames(),
+              let selected = owner.compactSelectedSlot(),
+              measured.count == 2, measured.indices.contains(selected) else { abortSequence(); return }
+        let point = touch.location(in: owner.view)
+        guard let i = measured.firstIndex(where: { $0.contains(point) }) else { abortSequence(); return }
+        trackedTouch = touch
+        frames = measured
+        slot = i
+        start = point
+        previous = point
+        previousTime = touch.timestamp
+        // A drag grabbed on the selected lens preserves the finger offset;
+        // a drag begun on the other item follows the finger directly.
+        dragAnchor = i == selected ? measured[selected].midX - point.x : 0
+        dragging = false
+        consumed = false
+        epoch += 1
+        let started = epoch
+        if i == measured.count - 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, self.epoch == started, !self.dragging, !self.consumed,
+                      !self.quarantined, self.activeTouches.count == 1, self.stillValid(),
+                      self.frames[self.slot].contains(self.previous),
+                      hypot(self.previous.x-self.start.x,self.previous.y-self.start.y) <= 8 else { return }
+                self.consumed = true
+                self.owner?.compactRequestSettings(self.slot)
+            }
+        }
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = trackedTouch, touches.contains(touch) else { return }
+        updateMovement(touch)
+    }
+    private func updateMovement(_ touch: UITouch) {
+        guard !consumed else { return }
+        guard stillValid(), let owner else { abortSequence(); return }
+        let point = touch.location(in: owner.view)
+        let dx = point.x-start.x, dy = point.y-start.y
+        let horizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)
+        if !dragging {
+            if horizontal {
+                dragging = true
+                epoch += 1                 // invalidate the Mine hold timer
+            } else if abs(dy) >= 8 || hypot(dx,dy) > 12 {
+                abortSequence()           // vertical/ambiguous motion isn't a tap
+                return
+            }
+        } else if !horizontal && (abs(dy) >= 8 || hypot(dx,dy) > 12) {
+            // A drag that turns into a substantial vertical/ambiguous
+            // gesture is cancelled even inside the visual tolerance band.
+            // Near-origin horizontal reversal may continue, but release
+            // independently requires net horizontal movement.
+            abortSequence()
+            return
+        }
+        let dt = touch.timestamp-previousTime
+        let velocity: CGFloat = dt > 0 ? (point.x-previous.x)/CGFloat(dt) : 0
+        previous = point
+        previousTime = touch.timestamp
+        guard dragging else { return }
+        let bounds = frames.reduce(CGRect.null) { $0.union($1) }
+        guard point.y >= bounds.minY-24, point.y <= bounds.maxY+24 else {
+            abortSequence()
+            return
+        }
+        owner.compactMoveDrag(point.x+dragAnchor, velocity:velocity)
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.subtract(touches)
+        if quarantined || !activeTouches.isEmpty {
+            abortSequence()
+            if activeTouches.isEmpty || (trackedTouch.map { touches.contains($0) } ?? false) {
+                cancelCurrentTouch()
+            }
+            return
+        }
+        guard let touch = trackedTouch, touches.contains(touch) else { cancelCurrentTouch(); return }
+        guard stillValid(), let owner else { cancelCurrentTouch(); return }
+        // Include the last movement if UIKit coalesced the final point into
+        // touchesEnded. A quick horizontal flick still follows the same gate.
+        updateMovement(touch)
+        let point = touch.location(in: owner.view)
+        let wasDragging = dragging
+        let wasConsumed = consumed
+        let tapped = frames[slot].contains(point) &&
+            hypot(point.x-start.x,point.y-start.y) <= 8
+        let oldSlot = slot
+        let bounds = frames.reduce(CGRect.null) { $0.union($1) }
+        let dx = point.x-start.x, dy = point.y-start.y
+        let netHorizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)
+        let target: Int? = netHorizontal && point.y >= bounds.minY-24 && point.y <= bounds.maxY+24
+            ? frames.indices.min(by: { abs(frames[$0].midX-point.x-dragAnchor) < abs(frames[$1].midX-point.x-dragAnchor) })
+            : nil
+        // Clear first; model.endDrag clears its own visual state before any
+        // synchronous onSelect. A return from a settings hold cannot tap.
+        epoch += 1
+        trackedTouch = nil
+        frames = []
+        dragging = false
+        consumed = false
+        quarantined = false
+        if !wasConsumed {
+            if wasDragging { owner.compactEndDrag(target) }
+            else if tapped { owner.compactRequest(oldSlot) }
+        }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeTouches.subtract(touches)
+        // A cancellation is terminal for those contacts, not permission to
+        // start a new gesture while another contact is still held down.
+        cancelCurrentTouch()
+    }
+}
+
 // Only let UIKit dispatch touches inside SwiftUI's actual native tab bar.
 // The rest of the hosting view is transparent and touch-through.
 @available(iOS 26.0, *)
@@ -407,6 +613,11 @@ private final class MCDNativeTabsPassthroughView: UIControl {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if let owner, owner.isGlassFallback() {
             guard let frames = owner.glassButtonFrames(), frames.contains(where: { $0.cgRectValue.contains(point) }) else { return nil }
+            if owner.usesCompactInput {
+                guard !isHidden, alpha > 0.01, isUserInteractionEnabled,
+                      self.point(inside: point, with: event) else { return nil }
+                return owner.compactHitReceiver(in:self)
+            }
             return super.hitTest(point, with: event)
         }
         guard let tabBar = owner?.nativeTabBarView(), tabBar.window === window,
@@ -423,6 +634,8 @@ private final class MCDNativeTabsPassthroughView: UIControl {
 final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegate {
     private let model: MCDNativeTabState
     private var hosting: UIHostingController<MCDNativeTabsView>?
+    private var compactInput: MCDCompactTabInput?
+    fileprivate var usesCompactInput: Bool { model.glassFallback && model.items.count == 2 }
     private init(model: MCDNativeTabState) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
@@ -448,13 +661,16 @@ final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegat
         wrapper.backgroundColor = .clear
         wrapper.isOpaque = false
         wrapper.clipsToBounds = true
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleGlassPan(_:)))
-        pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = true
-        pan.delaysTouchesBegan = false
-        pan.delaysTouchesEnded = false
-        pan.delegate = self
-        wrapper.addGestureRecognizer(pan)
+        // Full mode keeps its previous recognizers exactly as before.
+        if model.items.count != 2 {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleGlassPan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.delegate = self
+            wrapper.addGestureRecognizer(pan)
+        }
         view = wrapper
     }
 
@@ -506,9 +722,62 @@ final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegat
         view.addSubview(child.view)
         child.didMove(toParent: self)
         hosting = child
+        if model.items.count == 2 {
+            let input = MCDCompactTabInput(frame:view.bounds)
+            input.owner = self
+            input.backgroundColor = .clear
+            input.isOpaque = false
+            input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            input.isMultipleTouchEnabled = true
+            input.isAccessibilityElement = false
+            input.accessibilityElementsHidden = true
+            input.isUserInteractionEnabled = usesCompactInput
+            view.addSubview(input)
+            compactInput = input
+        }
+    }
+
+    fileprivate func compactHitReceiver(in wrapper: UIView) -> UIView? {
+        guard usesCompactInput, viewIfLoaded === wrapper,
+              let input = compactInput, input.superview === wrapper,
+              !input.isHidden, input.isUserInteractionEnabled else { return nil }
+        return input
+    }
+    fileprivate func compactInputFrames() -> [CGRect]? {
+        guard usesCompactInput, let wrapper = viewIfLoaded, let window = wrapper.window,
+              window.isKeyWindow, !wrapper.isHidden, wrapper.alpha > 0.05,
+              wrapper.isUserInteractionEnabled,
+              UIApplication.shared.applicationState == .active,
+              compactHitReceiver(in:wrapper) != nil,
+              let frames = glassButtonFrames(), frames.count == 2 else { return nil }
+        return frames.map { $0.cgRectValue }
+    }
+    fileprivate func compactSelectedSlot() -> Int? {
+        guard usesCompactInput, model.canBeginDrag else { return nil }
+        return model.items.firstIndex(where: { $0.id == model.selection })
+    }
+    fileprivate func compactMoveDrag(_ x: CGFloat, velocity: CGFloat) {
+        guard usesCompactInput, model.canBeginDrag, x.isFinite, velocity.isFinite,
+              let root = hosting?.viewIfLoaded else { return }
+        let local = root.convert(CGPoint(x:x,y:0), from:view)
+        model.beginOrMoveDrag(local.x, velocity:velocity)
+    }
+    fileprivate func compactEndDrag(_ slot: Int?) {
+        model.endDrag(slot.flatMap { model.items.indices.contains($0) ? model.items[$0].id : nil })
+    }
+    fileprivate func compactRequest(_ slot: Int) {
+        guard usesCompactInput, model.items.indices.contains(slot) else { return }
+        model.request(model.items[slot].id)
+    }
+    fileprivate func compactRequestSettings(_ slot: Int) {
+        guard usesCompactInput, model.items.indices.contains(slot) else { return }
+        model.requestSettings(model.items[slot].id)
     }
     @objc(setSelectedIndex:)
-    func setSelectedIndex(_ index: Int) { model.update(index) }
+    func setSelectedIndex(_ index: Int) {
+        if model.selection != index { compactInput?.cancelCurrentTouch() }
+        model.update(index)
+    }
 
     @objc(setSettingsAction:)
     func setSettingsAction(_ action: @escaping () -> Void) { model.settingsAction = action }
@@ -517,7 +786,10 @@ final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegat
     func setReadyAction(_ action: @escaping () -> Void) { model.readyAction = action }
 
     @objc(activateGlassFallback)
-    func activateGlassFallback() { model.activateGlassFallback() }
+    func activateGlassFallback() {
+        model.activateGlassFallback()
+        compactInput?.isUserInteractionEnabled = usesCompactInput
+    }
 
     @objc(isGlassFallback)
     func isGlassFallback() -> Bool { model.glassFallback }

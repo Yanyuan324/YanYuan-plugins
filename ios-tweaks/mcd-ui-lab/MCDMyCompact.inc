@@ -53,7 +53,7 @@ static void MCDMarkScopedDirty(UITableView *table,BOOL reload);
 static void MCDHomeEarlyPass(UITableView *t);
 static void MCDMineLayoutReview(UITableView *t);
 static void MCDRestoreHomeTableObservation(void){
-    MCDReleaseEarlyHome();
+    MCDRestoreHomeScroll();MCDReleaseEarlyHome();
     UITableView *table=MCDHomeScopedTable;
     MCDHomeScopedTable=nil;MCDHomeScopedSource=nil;MCDHomeScopedDelegate=nil;
     MCDHomeScopedVerified=NO;
@@ -69,6 +69,7 @@ static void MCDRestoreMineTableObservation(void){
         object_setClass(table,UITableView.class);
 }
 static void MCDScopedInvalidate(UITableView *table,SEL cmd) {
+    if(NSThread.isMainThread&&table==MCDHomeScrollOwned)MCDRestoreHomeScroll();
     // invalid alone makes every height/selection callback fall back to the
     // original delegate; keeping hiddenPaths avoids state churn while the
     // outer stable pass rebuilds the mapping atomically.

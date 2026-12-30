@@ -155,6 +155,36 @@ int main(void) {
     assert(!mcd_native_entry_allowed(realRow,4,0,true,true,true));
     realRow[4]=MCD_MALL; assert(!mcd_native_entry_allowed(realRow,5,0,true,true,true));
     assert(mcd_ui_label("我的徽章")==49 && mcd_ui_label("条款与规则")==64 && mcd_ui_label("后天")==67);
+    assert(!mcd_my_hide_kind_allowed(0) && !mcd_my_hide_kind_allowed((size_t)-1));
+    assert(mcd_home_scroll_top(-44,44,34,770));
+    assert(!mcd_home_scroll_top(90,44,34,770));
+    assert(!mcd_home_scroll_top(-44,44,34,70));
+    assert(!mcd_home_scroll_top(NAN,44,34,770));
+    for(unsigned y=0;y<1000;y++)for(unsigned h=1;h<1000;h+=11){
+        assert(mcd_home_scroll_row_allowed(y,y+h,700,false)==(y+h<=701));
+        assert(mcd_home_scroll_row_allowed(y,y+h,700,true));
+    }
+    assert(!mcd_home_scroll_row_allowed(20,10,700,true));
+    assert(!mcd_home_scroll_row_allowed(20,20,700,true));
+    assert(!mcd_home_scroll_row_allowed(740,790,720,false));
+    assert(!mcd_home_scroll_row_allowed(NAN,10,700,true));
+    assert(mcd_menu_banner_delta(130,138,150,289,289,550,550,1)==150);
+    assert(isnan(mcd_menu_banner_delta(160,138,150,300,300,550,550,1)));
+    assert(isnan(mcd_menu_banner_delta(100,140,100,240,240,550,550,1)));
+    assert(isnan(mcd_menu_banner_delta(130,138,150,300,330,550,550,1)));
+    assert(isnan(mcd_menu_banner_delta(130,138,150,600,600,550,550,1)));
+    assert(isnan(mcd_menu_banner_delta(130,138,NAN,300,300,550,550,1)));
+    for(unsigned size=70;size<=240;size++)for(unsigned gap=0;gap<=40;gap++){
+        double top=130+size+gap,delta=mcd_menu_banner_delta(120,130,size,top,top,400,400,1);
+        assert((gap<=2&&delta==size)||(gap>2&&isnan(delta)));
+        if(isfinite(delta))assert(fabs((top-delta)+(400+delta)-(top+400))<1e-9);
+    }
+    for(size_t k=1;k<64;k++) assert(mcd_my_hide_kind_allowed(k)==(k<=17));
+    for(unsigned mask=0;mask<(1u<<18);mask++){
+        unsigned accepted=0;
+        for(size_t k=0;k<18;k++) if((mask&(1u<<k))&&mcd_my_hide_kind_allowed(k)) accepted|=1u<<k;
+        assert(accepted==(mask&~1u));
+    }
     assert(mcd_reference_rect(440,258,48,164,112,258,48,164,112));
     assert(mcd_reference_rect(440,293,1,129,53,293,1,129,53));
     assert(mcd_reference_rect(440,0,159,440,401,0,159,440,401));

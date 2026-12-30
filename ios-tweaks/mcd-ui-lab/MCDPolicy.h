@@ -5,6 +5,41 @@
 #include <string.h>
 #include <math.h>
 
+// Stable feature IDs: 0 stays reserved for native badge-card recognition,
+// but never participates in user-hide settings. Do not renumber 1...17.
+static inline bool mcd_my_hide_kind_allowed(size_t kind) {
+    return kind>=1 && kind<=17;
+}
+
+// Home scroll lock may engage only at the real top, never in a drag or
+// after a live content/layout change. Hidden trailing rows are separately
+// proven against their exact UITableViewCell ownership.
+static inline bool mcd_home_scroll_top(double offset,double topInset,double bottomInset,double viewport) {
+    return isfinite(offset)&&isfinite(topInset)&&isfinite(bottomInset)&&isfinite(viewport)&&
+        topInset>=0&&bottomInset>=0&&viewport>topInset+bottomInset&&fabs(offset+topInset)<=1.0;
+}
+static inline bool mcd_home_scroll_row_allowed(double minY,double maxY,double visibleBottom,bool ownedHidden) {
+    return isfinite(minY)&&isfinite(maxY)&&isfinite(visibleBottom)&&minY>=-1&&maxY>minY&&
+        visibleBottom>0&&(maxY<=visibleBottom+1||ownedHidden);
+}
+
+// Menu top banner replacement is permitted only for the verified adjacent
+// pair of native list frames. The same amount removed from their origin is
+// added to each height so both bottom edges and the cart remain unchanged.
+static inline double mcd_menu_banner_delta(double topEnd,double bannerTop,double bannerHeight,
+        double categoryTop,double productTop,double categoryHeight,double productHeight,double scale) {
+    if(!isfinite(topEnd)||!isfinite(bannerTop)||!isfinite(bannerHeight)||!isfinite(categoryTop)||
+       !isfinite(productTop)||!isfinite(categoryHeight)||!isfinite(productHeight)||!isfinite(scale)||
+       scale<0.7||scale>1.4||bannerHeight<65*scale||bannerHeight>260*scale||
+       categoryHeight<60*scale||productHeight<60*scale||topEnd>bannerTop+4*scale||bannerTop-topEnd>12*scale||
+       fabs(categoryTop-productTop)>5*scale)return NAN;
+    double bannerEnd=bannerTop+bannerHeight;
+    if(categoryTop<bannerEnd-1*scale||categoryTop>bannerEnd+2*scale||
+       productTop<bannerEnd-1*scale||productTop>bannerEnd+2*scale||
+       categoryTop-bannerHeight<topEnd-1*scale||productTop-bannerHeight<topEnd-1*scale)return NAN;
+    return bannerHeight;
+}
+
 // The promotion carousel can show two dates after midnight or all three.
 enum { MCD_COUPON_TODAY=1u, MCD_COUPON_TOMORROW=2u, MCD_COUPON_AFTER_TOMORROW=4u };
 static inline bool mcd_coupon_dates_match(unsigned mask) {
