@@ -4,6 +4,10 @@
 #import <Foundation/Foundation.h>
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
+#import <SceneKit/SceneKit.h>
+#import <stdint.h>
+#import <stddef.h>
+#import <stdatomic.h>
 #import <objc/runtime.h>
 #import "MCDPolicy.h"
 
@@ -21,6 +25,17 @@
 #include "MCDAdFilter.inc"
 
 static BOOL MCDSkipText(UIView *v);
+static BOOL MCDNativeBadgePreviewEnabled=NO;
+static NSString *MCDNativeBadgeFinding;
+static void MCDNativeBadgePreviewDetach(void);
+static void MCDNativeBadgePreviewForget(void);
+static void MCDNativeBadgePreviewRefresh(UIWindow *w,UIViewController *top);
+static void MCDNativeBadgePreviewReconcile(UIView *card);
+static UIImage *MCDNativeBadgeDisplayImage(UIView *card,UIImage *original,BOOL direct);
+static BOOL MCDNativeBadgeIsSettledFrame(UIImage *image);
+static NSUInteger MCDNativeBadgeArtEpoch(void);
+static BOOL MCDNativeBadgeCanSnapshotBody(void);
+static BOOL MCDNativeBadgeOwnedOverlay(UIView *view,UIView *parent,UIView *card);
 
 static MCDTabKind MCDKind(NSString *title) {
     return mcd_tab_kind(title.UTF8String);
@@ -811,6 +826,7 @@ static void MCDBadgeReturnBeforeDisappear(UIViewController *root);
 static void MCDBadgeReturnBeforeAppear(UIViewController *root);
 static void MCDBadgeReturnValidatePark(UIWindow *w,UIViewController *context);
 static void MCDBadgeReturnParkReset(UIWindow *w,UIViewController *context);
+static BOOL MCDBadgeReturnHoldInFlight(UIWindow *w);
 static void MCDBadgeReturnNoteStable(UIWindow *w,UIViewController *root);
 static BOOL MCDBadgeReturnSuppressNeutral(UITableView *table);
 static CFTimeInterval MCDBadgeReturnNeutralDeadlineForRoot(UIViewController *root,UIWindow *w);
@@ -1734,6 +1750,7 @@ static BOOL WideClearSpan(UIView *parent,UIView *a,UIView *b,UIView *c,CGRect sp
         @selector(touchesEnded:withEvent:),@selector(touchesCancelled:withEvent:)};
     for(UIView *v in views){
         if(v==a||v==b||v==c||v.hidden||v.alpha<=.01)continue;
+        if(MCDNativeBadgeOwnedOverlay(v,parent,a))continue;
         CGRect f=[v convertRect:v.bounds toView:parent];
         if(!CGRectIntersectsRect(cover,f))continue;
         // UIKit hit testing belongs to views. Drawing-only CALayers stay untouched.
@@ -3020,6 +3037,7 @@ static void MCDObserveOuterAnchor(UIWindow *w,UITabBarController *tabs){
     }
 }
 static void MCDClearRetainedRootEffects(void){
+    MCDNativeBadgePreviewForget();
     MCDParkedNavigation=nil;MCDParkedMode=MCD_DORMANT_NONE;MCDRetainedOuterNav=nil;MCDRetainedOuterEntry=nil;MCDRetainedRootWindow=nil;MCDRetainedControllerProof=nil;MCDRetainedItemProof=nil;
     MCDMineShieldReset();
     if(MCDRetainedTabRoots)MCDLogRecord(@"root_effects_clear",MCDRetainedTabRoots,MCDMarketingApplied,WideCards!=nil,MCDSkinPairLayer!=nil,NO);
@@ -3130,6 +3148,7 @@ static BOOL MCD60AccountBoundary(UIViewController *visible){
     return NO;
 }
 static BOOL MCDParkRetainedChild(UIWindow *w){
+    if(MCDBadgeReturnHoldInFlight(w))return YES; // exact in-flight pop only
     MCDDormantMode mode=MCD_DORMANT_NONE;
     UIViewController *context=MCDRetainedChildContext(w,&mode);
     if(!context){
@@ -3314,7 +3333,9 @@ static void MCDFlushDirtyRoots(void){
             }
             MCDApplyHomeScroll(w,top); // outside UIKit callbacks after native reload
             if((MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinCapturePending)MCDApplySkin(w,top);
-        }else if(bit==MCDDirtyMine&&MCDMyEnabled.count)MCDApplyMy(w,top);
+        }else if(bit==MCDDirtyMine&&MCDMyEnabled.count){
+            MCDApplyMy(w,top);MCDBadgeReturnNoteStable(w,top);
+        }
     }@finally{MCDDirtyFlushing=NO;}
 }
 // V34. No extra wakeups. Only stable, selected endpoints may acquire hooks.
@@ -3441,7 +3462,7 @@ static void MCD59ObserveChildLife(Class cls,SEL sel,BOOL disappearing){
     if(!MCD59RootLifeHooks)MCD59RootLifeHooks=[NSMutableSet set];if([MCD59RootLifeHooks containsObject:key])return;
     void(*original)(id,SEL,BOOL)=(void(*)(id,SEL,BOOL))method_getImplementation(method);if(!original)return;
     IMP hook=imp_implementationWithBlock(^(UIViewController *root,BOOL animated){
-        if(disappearing&&root==MCDRetainedMineRoot)MCDBadgeReturnBeforeDisappear(root);
+        if(disappearing&&root==MCDRetainedMineRoot){MCDBadgeReturnBeforeDisappear(root);MCDNativeBadgePreviewDetach();}
         original(root,sel,animated);
         if(root!=MCDRetainedHomeRoot&&root!=MCDRetainedMineRoot)return;
         if(disappearing){MCDParkRetainedChild(MCDActiveWindow());}
@@ -3602,6 +3623,7 @@ static void MCDInstallVisualTargets(void){
     if(MCDSkinEnabled||MCDClassicHeaderEnabled)MCDInstallVisualTargetHook(@"MCDTwoBigItemView",UIView.class,@selector(layoutSubviews),NO);
 }
 #include "MCDPresentation.inc"
+#include "MCDNativeBadgeCarousel.inc"
 #include "MCDMenuBanner.inc"
 // V65: the user explicitly requests a hard lock, and V64's extra
 // scoped-subclass/unknown-offscreen-row guards never engaged on their phone.
@@ -3663,10 +3685,11 @@ static void MCDApplyHomeScroll(UIWindow *w,UIViewController *root){
 static void MCDRefreshBinding(void) {
     // App switcher snapshot retains the current UI; never mutate it inactive.
     if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending){MCDRestoreHomeScroll();MCDRestoreMenuBanner();return;}
+    if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending){MCDNativeBadgePreviewDetach();MCDRestoreHomeScroll();MCDRestoreMenuBanner();return;}
     // Do not detach a live recognizer or move its view during a recognized long press.
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
+    MCDNativeBadgePreviewRefresh(w,top);
     MCDApplyMenuBanner(w,top); // before parking an exact menu child
     if(top!=MCDRetainedHomeRoot||!MCDHomeScrollEnabled)MCDRestoreHomeScroll();
     if(MCDParkRetainedChild(w))return;
@@ -3740,8 +3763,8 @@ static void MCDRefreshBinding(void) {
             // Never restore the other, verified offscreen root just because
             // the person taps a neighboring endpoint. On actual root change
             // or suspect identity, original behavior restores it.
-            if(top==MCDRetainedHomeRoot){MCDMineShieldDrop(2);MCDReconcileHome(w,top);MCDApplyHomeScroll(w,top);}
-            else if(top==MCDRetainedMineRoot){MCDApplyMy(w,top);MCDBadgeReturnNoteStable(w,top);}
+            if(top==MCDRetainedHomeRoot){MCDBadgeReturnReset();MCDMineShieldDrop(2);MCDReconcileHome(w,top);MCDApplyHomeScroll(w,top);}
+            else if(top==MCDRetainedMineRoot){MCDApplyMy(w,top);MCDNativeBadgePreviewReconcile(WideCards.firstObject);MCDBadgeReturnNoteStable(w,top);}
         }
         // A verified Home-to-Mine switch must not remove the retained
         // home skin. Real root replacement/unsafe pages still restore.
@@ -3820,11 +3843,11 @@ __attribute__((constructor)) static void MCDStart(void) {
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDColdMark(&MCDColdActive);if(MCDSkinCapturePending)MCDSkinCaptureReady=YES; MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDLogRecord(@"resign",nil,0,0,0,NO);MCDColdCoverDrop(3);MCDMineShieldReset();MCDFrameProbeStop();MCDFrameProbeRoot=nil;MCDBindTurns=0; MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_BACKGROUND); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_BACKGROUND); MCDStandaloneSuspendAttempts(); ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); MCDDirtyMask=0; [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
+                usingBlock:^(__unused NSNotification *note){ MCDLogRecord(@"resign",nil,0,0,0,NO);MCDNativeBadgePreviewForget();MCDColdCoverDrop(3);MCDMineShieldReset();MCDFrameProbeStop();MCDFrameProbeRoot=nil;MCDBindTurns=0; MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_BACKGROUND); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_BACKGROUND); MCDStandaloneSuspendAttempts(); ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); MCDDirtyMask=0; [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
                     if(MCDMyDelegate.table){if(!MCDPendingHeightTables)MCDPendingHeightTables=[NSHashTable weakObjectsHashTable];[MCDPendingHeightTables addObject:MCDMyDelegate.table];}
                     MCDDetachMine(); MCDPanel.hidden=YES;MCDHomeEmblemPause();MCDLogFlushAsync(); }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_MODAL); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_MODAL); MCDStandaloneSuspendAttempts(); MCDRefreshBinding(); MCDPanel.hidden=YES; }];
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDBadgeReturnReset(); MCDNativeBadgePreviewForget(); MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_MODAL); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_MODAL); MCDStandaloneSuspendAttempts(); MCDRefreshBinding(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; MCDStandaloneResumeAttempts(); MCDRefreshBinding(); MCDRefreshPanel(); }];
             MCDEarlyRegisterScenes();

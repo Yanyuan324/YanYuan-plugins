@@ -41,6 +41,7 @@ python3 -B test_menu_banner.py
 python3 -B test_cold_start_handoff.py
 python3 -B test_home_scroll_lock.py
 python3 -B test_badge_return_policy.py
+python3 -B test_native_badge_v66_policy.py
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }
@@ -56,7 +57,7 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$sdk_path" \
 xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$sdk_path" \
   -swift-version 5 -parse-as-library -O -emit-library -module-name MCDUILabSwift \
   MCDSwiftNativeTabs.swift dist/MCDUILab.o \
-  -framework UIKit -framework Foundation -framework CoreGraphics -framework SwiftUI -framework UniformTypeIdentifiers \
+  -framework UIKit -framework Foundation -framework CoreGraphics -framework SwiftUI -framework UniformTypeIdentifiers -framework SceneKit \
   -Xlinker -install_name -Xlinker @rpath/MCDUILab.dylib \
   -o dist/MCDUILab.dylib
 rm -f dist/MCDUILab.o

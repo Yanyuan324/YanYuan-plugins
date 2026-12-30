@@ -19,7 +19,7 @@ static NSString *MCDLogExportPath(void){
     return [NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"MCDUILab-diagnostic-export.txt"];
 }
 static dispatch_queue_t MCDLogDiskQueue(void){
-    if(!MCDLogQueue)MCDLogQueue=dispatch_queue_create("mcd.diagnostic.v65",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
+    if(!MCDLogQueue)MCDLogQueue=dispatch_queue_create("mcd.diagnostic.v66",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
     return MCDLogQueue;
 }
 // Disk queue only. Retain the original session timestamp when trimming.

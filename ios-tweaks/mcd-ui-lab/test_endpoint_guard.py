@@ -317,7 +317,7 @@ for section, items in groups:
     ids=[int(n) for n in re.findall(r"@(\d+)",items)]
     assert len(ids)==len(set(ids))
     switchids.extend(ids)
-assert sorted(switchids)==sorted([1,2,3,4,8,9,10,11,12,20,21,22,23,200]+list(range(101,104))+[117])
+assert sorted(switchids)==sorted([1,2,3,4,8,9,10,11,12,20,21,22,23,24,200]+list(range(101,104))+[117])
 services=re.search(r"self.servicesExpanded\?@\[([^\]]+)\]:@\[@208\]",mapping)
 assert services and [int(n) for n in re.findall(r"@(\d+)",services.group(1))]==[208]+list(range(104,117))
 assert "self.servicesExpanded=!self.servicesExpanded" in settings
@@ -656,7 +656,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 65" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 66" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):

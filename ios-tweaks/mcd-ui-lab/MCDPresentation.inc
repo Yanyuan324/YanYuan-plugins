@@ -393,7 +393,7 @@ static void MCDMineShieldReset(void){
         // Snapshot only the verified body, never the yellow profile header.
         MCDMineVerifiedTable=table;MCDMineVerifiedBounds=table.bounds;MCDMineVerifiedBody=body;
         MCDMineVerifiedHidesCoupon=[MCDMyEnabled containsIndex:17];
-        UIView *snap=[table resizableSnapshotViewFromRect:body afterScreenUpdates:NO withCapInsets:UIEdgeInsetsZero];
+        UIView *snap=MCDNativeBadgeCanSnapshotBody()?[table resizableSnapshotViewFromRect:body afterScreenUpdates:NO withCapInsets:UIEdgeInsetsZero]:nil;
         MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;
         if(snap){snap.userInteractionEnabled=NO;MCDMineSnapshot=snap;MCDMineSnapshotTable=table;}
         MCDMineShieldDrop(1);return;
@@ -411,6 +411,11 @@ static void MCDMineShieldBegin(UITableView *table,BOOL reload){
         if(MCDMineShieldTable==table)MCDMineShieldDrop(5);
         if(MCDMineSnapshotTable==table){MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;}
         if(MCDMineVerifiedTable==table){MCDMineVerifiedTable=nil;MCDMineVerifiedBounds=CGRectZero;MCDMineVerifiedBody=CGRectZero;}
+        return;
+    }
+    if(!MCDNativeBadgeCanSnapshotBody()){
+        MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;
+        if(MCDMineShieldTable==table)MCDMineShieldDrop(2);
         return;
     }
     if(MCDBadgeReturnSuppressNeutral(table))return;

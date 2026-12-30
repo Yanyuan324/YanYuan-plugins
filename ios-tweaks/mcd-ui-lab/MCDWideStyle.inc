@@ -7,6 +7,8 @@ static __weak UIView *WideArtCard;
 static NSInteger WideArtMode;
 static CFTimeInterval WideHoldUntil;
 static BOOL WideArtComplete,WideNeedsPaint;
+static BOOL WideArtHasNativePreview;
+static NSUInteger WideArtNativeEpoch;
 // V36: mask the composited card, not just the new bitmap. A transparent
 // bitmap corner otherwise reveals the red stripe of the native background.
 static CAShapeLayer *WideClip;
@@ -57,9 +59,11 @@ static void WideSuppressDecor(UIView *card,UIImageView *background){
     [CATransaction commit];
 }
 static void WideUndress(void){
+    MCDNativeBadgePreviewDetach();
     [CATransaction begin];[CATransaction setDisableActions:YES];
     [WideArt removeFromSuperlayer];WideArt=nil;WideSource=nil;WideStamp=nil;
     WideArtCard=nil;WideArtMode=0;WideHoldUntil=0;WideArtComplete=NO;WideNeedsPaint=NO;
+    WideArtHasNativePreview=NO;WideArtNativeEpoch=0;
     WideRestoreDecor();
     // Restore only the mask we installed; never overwrite an app-owned mask.
     CALayer *owner=WideClipOwner;
@@ -128,7 +132,13 @@ static UIImage *WideDraw(CGSize size,BOOL gold,BOOL dark,NSString *name,NSString
         UIBezierPath *disc=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx-r,cy-r,2*r,2*r)];
         [WideRGB(dark?0x63503A:0xFFF4DA) setFill];[disc fill];
         if(gold){[metal setStroke];disc.lineWidth=1.3*k;[disc stroke];}
-        if(image.size.width>0&&image.size.height>0){
+        if(image.size.width>0&&image.size.height>0&&MCDNativeBadgeIsSettledFrame(image)){
+            // Final actual native-model preview frame fills only the
+            // proven existing icon circle; surrounding art remains native.
+            CGContextSaveGState(ctx.CGContext);
+            [disc addClip];[image drawInRect:CGRectMake(cx-r+1,cy-r+1,2*r-2,2*r-2)];
+            CGContextRestoreGState(ctx.CGContext);
+        }else if(image.size.width>0&&image.size.height>0){
             CGFloat fit=76*k/MAX(image.size.width,image.size.height);
             CGFloat iw=image.size.width*fit,ih=image.size.height*fit;
             [image drawInRect:CGRectMake(cx-iw/2,cy-ih/2,iw,ih)];
@@ -236,11 +246,22 @@ static void WideDress(UIView *card,BOOL paint){
     CGRect box=card.bounds,frame=box;
     CGSize nativeSize=CGSizeMake(box.size.width*card.transform.a,box.size.height);
     BOOL direct=WideRowFrame(card,&frame);
+    // Static fallback is the genuine original icon or the already observed
+    // earned badge image. No preview visual is inferred from a model URL.
+    UIImage *nativeIcon=image;
+    image=MCDNativeBadgeDisplayImage(card,image,direct);
+    BOOL usingPreview=image&&image!=nativeIcon;
+    NSUInteger previewEpoch=usingPreview?MCDNativeBadgeArtEpoch():0;
+    // Account/session cleanup must never be mistaken for the temporary
+    // native image gap that normally retains same-card pixels for 300ms.
+    if(WideArtHasNativePreview&&(!usingPreview||WideArtNativeEpoch!=previewEpoch)){
+        WideUndress();WideNeedsPaint=YES;
+    }
     CALayer *artHost=direct?card.superview.layer:card.layer;
     CGSize size=direct?frame.size:nativeSize;
     BOOL dark=traits.userInterfaceStyle==UIUserInterfaceStyleDark;
     NSArray *stamp=@[@(WideStyle),@(dark),@(traits.displayScale),traits.preferredContentSizeCategory?:@"",
-        [NSValue valueWithCGRect:box],[NSValue valueWithCGRect:frame],@(direct),@(size.width),name,count?:@""];
+        [NSValue valueWithCGRect:box],[NSValue valueWithCGRect:frame],@(direct),@(size.width),name,count?:@"",@(previewEpoch)];
     CGRect previous=WideArt.frame;
     BOOL nearFrame=CGRectEqualToRect(previous,frame)||(direct&&
         fabs(previous.origin.x-frame.origin.x)<=1&&fabs(previous.origin.y-frame.origin.y)<=1&&
@@ -292,6 +313,7 @@ static void WideDress(UIView *card,BOOL paint){
     WideSuppressDecor(card,background);
     [CATransaction commit];
     WideSource=image;WideStamp=stamp;WideArtCard=card;WideArtMode=WideStyle;WideArtComplete=complete;WideNeedsPaint=NO;
+    WideArtHasNativePreview=usingPreview;WideArtNativeEpoch=previewEpoch;
     WideStatus=[NSString stringWithFormat:@"%@ · 五点命中通过 · %@ · %@",
         WideStyle==2?@"收藏卡片":@"极简白卡",
         direct?@"整行直绘":@"保留卡内绘制",

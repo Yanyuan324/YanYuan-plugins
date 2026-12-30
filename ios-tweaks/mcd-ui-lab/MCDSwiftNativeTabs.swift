@@ -479,6 +479,7 @@ private final class MCDCompactTabInput: UIView {
     private weak var gestureWindow: UIWindow?
     private var gestureWindowRect = CGRect.zero
     private var horizontalExcursion: CGFloat = 0
+    private var verticalExcursion: CGFloat = 0
     private var slot = 0
     private var start = CGPoint.zero
     private var previous = CGPoint.zero
@@ -498,6 +499,7 @@ private final class MCDCompactTabInput: UIView {
         gestureWindow = nil
         gestureWindowRect = .zero
         horizontalExcursion = 0
+        verticalExcursion = 0
         dragging = false
         quarantined = !activeTouches.isEmpty
         consumed = quarantined
@@ -526,6 +528,16 @@ private final class MCDCompactTabInput: UIView {
         // Ignore harmless subpixel layout jitter, but reject real frame/
         // window changes. The stored rects keep the same gesture geometry.
         return zip(frames,current).allSatisfy { sameRect($0.0,$0.1) }
+    }
+    // An additional finger can begin outside this transparent receiver.
+    // UIKit's event snapshot can expose it even though that finger belongs
+    // to a different view. Never retain it (we may not receive its end).
+    private func hasOtherActiveContact(_ touch: UITouch, _ event: UIEvent?) -> Bool {
+        guard let touchWindow = touch.window, let all = event?.allTouches else { return false }
+        return all.contains { other in
+            other !== touch && other.window === touchWindow &&
+            other.phase != .ended && other.phase != .cancelled
+        }
     }
     private func removeContacts(_ touches: Set<UITouch>) {
         for touch in touches { activeTouches.removeValue(forKey:ObjectIdentifier(touch)) }
@@ -566,6 +578,7 @@ private final class MCDCompactTabInput: UIView {
               let owner, let measured = owner.compactInputFrames(),
               let selected = owner.compactSelectedSlot(), let window = owner.view.window,
               measured.count == 2, measured.indices.contains(selected) else { abortSequence(); return }
+        guard !hasOtherActiveContact(touch,event) else { abortSequence(); return }
         let point = touch.location(in: owner.view)
         guard let i = measured.firstIndex(where: { $0.contains(point) }) else { abortSequence(); return }
         trackedTouch = touch
@@ -573,6 +586,7 @@ private final class MCDCompactTabInput: UIView {
         gestureWindow = window
         gestureWindowRect = owner.view.convert(owner.view.bounds,to:window)
         horizontalExcursion = 0
+        verticalExcursion = 0
         slot = i
         start = point
         previous = point
@@ -597,6 +611,7 @@ private final class MCDCompactTabInput: UIView {
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = trackedTouch, touches.contains(touch) else { return }
+        guard !hasOtherActiveContact(touch,event) else { abortSequence(); return }
         updateMovement(touch)
     }
     private func updateMovement(_ touch: UITouch) {
@@ -604,14 +619,13 @@ private final class MCDCompactTabInput: UIView {
         guard stillValid(), let owner else { abortSequence(); return }
         let point = touch.location(in: owner.view)
         let dx = point.x-start.x, dy = point.y-start.y
-        // Reject a true vertical-lane departure even in the first coalesced
-        // movement event. The same trajectory must not depend on sampling.
-        if abs(dy) > 24 {
-            abortSequence()
-            return
-        }
+        // Strict acquisition only, then keep UIKit's original single
+        // contact captured even if the finger leaves the visual capsule.
+        // Real cancellation, owner/geometry changes and extra contacts still
+        // end the gesture. A far-away release may roll back, not a move.
         let horizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)
         if !dragging {
+            if abs(dy) > 24 { abortSequence(); return }
             if horizontal {
                 dragging = true
                 epoch += 1                 // invalidate the Mine hold timer
@@ -620,17 +634,15 @@ private final class MCDCompactTabInput: UIView {
                 return
             }
         } // Once horizontal intent is established, returning through the origin does not re-arbitrate.
-        if dragging { horizontalExcursion = max(horizontalExcursion,abs(dx)) }
+        if dragging {
+            horizontalExcursion = max(horizontalExcursion,abs(dx))
+            verticalExcursion = max(verticalExcursion,abs(dy))
+        }
         let dt = touch.timestamp-previousTime
         let velocity: CGFloat = dt > 0 ? (point.x-previous.x)/CGFloat(dt) : 0
         previous = point
         previousTime = touch.timestamp
         guard dragging else { return }
-        let bounds = frames.reduce(CGRect.null) { $0.union($1) }
-        guard point.y >= bounds.minY-24, point.y <= bounds.maxY+24 else {
-            abortSequence()
-            return
-        }
         owner.compactMoveDrag(point.x+dragAnchor, velocity:velocity)
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -643,7 +655,7 @@ private final class MCDCompactTabInput: UIView {
             return
         }
         guard let touch = trackedTouch, touches.contains(touch) else { cancelCurrentTouch(); return }
-        guard stillValid(), let owner else { cancelCurrentTouch(); return }
+        guard stillValid(), let owner, !hasOtherActiveContact(touch,event) else { cancelCurrentTouch(); return }
         // Include the last movement if UIKit coalesced the final point into
         // touchesEnded. A quick horizontal flick still follows the same gate.
         updateMovement(touch)
@@ -654,14 +666,15 @@ private final class MCDCompactTabInput: UIView {
             hypot(point.x-start.x,point.y-start.y) <= 8
         let oldSlot = slot
         let bounds = frames.reduce(CGRect.null) { $0.union($1) }
+        // The latched drag may cross its start, arc out of the capsule,
+        // or reverse repeatedly. Do not re-arbitrate its direction at end.
+        // A release very far above/below the bar rolls back safely; a small
+        // initial nudge followed by a vertical-only move cannot change tabs.
         let dx = point.x-start.x, dy = point.y-start.y
-        let netHorizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)
-        // A real back-and-forth drag may finish near its first touch rather
-        // than have a large NET dx. Allow that only after an unmistakable
-        // horizontal excursion, and with a tight vertical release lane.
-        let returnedNearOrigin = horizontalExcursion >= 24 && abs(dx) <= 12 && abs(dy) <= 12
-        let target: Int? = abs(dy) <= 24 && (netHorizontal || returnedNearOrigin) &&
-            point.y >= bounds.minY-24 && point.y <= bounds.maxY+24
+        let meaningfulDrag = horizontalExcursion >= 24 ||
+            (verticalExcursion <= 24 && abs(dx) >= 6 && abs(dx) > 1.35*abs(dy))
+        let target: Int? = wasDragging && meaningfulDrag &&
+            point.y >= bounds.minY-64 && point.y <= bounds.maxY+64
             ? frames.indices.min(by: { abs(frames[$0].midX-point.x-dragAnchor) < abs(frames[$1].midX-point.x-dragAnchor) })
             : nil
         // Clear first; model.endDrag clears its own visual state before any
@@ -672,6 +685,7 @@ private final class MCDCompactTabInput: UIView {
         gestureWindow = nil
         gestureWindowRect = .zero
         horizontalExcursion = 0
+        verticalExcursion = 0
         dragging = false
         consumed = false
         quarantined = false

@@ -27,12 +27,18 @@ assert "let lift = compact && !reduceMotion && (model.compactLensLifted || activ
 assert "let horizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)" in compact
 assert "if abs(dy) > 24" in compact
 move_src=compact.split("private func updateMovement(",1)[1]
-assert move_src.index("if abs(dy) > 24")<move_src.index("if !dragging")
-assert "if dragging { horizontalExcursion = max(horizontalExcursion,abs(dx)) }" in compact
+assert move_src.index("if !dragging")<move_src.index("if abs(dy) > 24")<move_src.index("if horizontal")
+assert "bounds.minY-24" not in move_src.split("override func touchesEnded",1)[0]
+assert "horizontalExcursion = max(horizontalExcursion,abs(dx))" in compact
+assert "verticalExcursion = max(verticalExcursion,abs(dy))" in compact
+assert compact.count("!hasOtherActiveContact(touch,event)") == 3
+assert "event?.allTouches" in compact and "other.window === touchWindow" in compact
+assert "other.phase != .ended && other.phase != .cancelled" in compact
 assert "else if !horizontal" not in compact
-assert "let netHorizontal = abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)" in compact
-assert "horizontalExcursion >= 24 && abs(dx) <= 12 && abs(dy) <= 12" in compact
-assert "let target: Int? = abs(dy) <= 24 && (netHorizontal || returnedNearOrigin)" in compact
+assert "let meaningfulDrag = horizontalExcursion >= 24 ||" in compact
+assert "verticalExcursion <= 24 && abs(dx) >= 6 && abs(dx) > 1.35*abs(dy)" in compact
+assert "let target: Int? = wasDragging && meaningfulDrag" in compact
+assert "point.y >= bounds.minY-64 && point.y <= bounds.maxY+64" in compact
 assert "private var activeTouches: [ObjectIdentifier: Contact] = [:]" in compact
 assert "weak var touch: UITouch?" in compact
 assert "for touch in touches { activeTouches[ObjectIdentifier(touch)] = Contact(touch) }" in compact
@@ -59,38 +65,37 @@ class Track:
         self.slot=next((i for i,r in enumerate(frames) if inside(start,r)),None)
         self.anchor=centers[selected]-start[0] if self.slot==selected else 0
         self.active=self.slot is not None
-        self.dragging=False; self.consumed=False; self.action=[]; self.lens=None;self.excursion=0
+        self.dragging=False; self.consumed=False; self.action=[]; self.lens=None;self.excursion=0;self.vertical=0
     def abort(self):
         self.dragging=False; self.consumed=True; self.lens=None
-    def move(self,p,valid=True):
+    def move(self,p,valid=True,other=False):
         if not self.active or self.consumed: return
-        if not valid: self.abort(); return
+        if not valid or other: self.abort(); return
         dx=p[0]-self.start[0];dy=p[1]-self.start[1]
-        if abs(dy)>24:self.abort();return
         horizontal=abs(dx)>=6 and abs(dx)>1.35*abs(dy)
         if not self.dragging:
+            if abs(dy)>24:self.abort();return
             if horizontal: self.dragging=True
             elif abs(dy)>=8 or math.hypot(dx,dy)>12: self.abort();return
         self.last=p
         if self.dragging:
             self.excursion=max(self.excursion,abs(dx))
-            if not -11<=p[1]<=93: self.abort();return
+            self.vertical=max(self.vertical,abs(dy))
             self.lens=p[0]+self.anchor
     def hold(self,valid=True):
         if self.active and valid and not self.dragging and not self.consumed and self.slot==1 and inside(self.last,frames[self.slot]) and math.dist(self.last,self.start)<=8:
             self.consumed=True;self.action.append('settings')
     def cancel(self):
         self.active=False;self.dragging=False;self.consumed=False;self.lens=None
-    def end(self,p,valid=True):
+    def end(self,p,valid=True,other=False):
         if not self.active: return
-        if not valid: self.cancel();return
+        if not valid or other: self.cancel();return
         self.move(p)
         if not self.consumed:
             if self.dragging:
                 dx=p[0]-self.start[0];dy=p[1]-self.start[1]
-                net=abs(dx)>=6 and abs(dx)>1.35*abs(dy)
-                returned=self.excursion>=24 and abs(dx)<=12 and abs(dy)<=12
-                if abs(dy)<=24 and (net or returned):
+                meaningful=self.excursion>=24 or (self.vertical<=24 and abs(dx)>=6 and abs(dx)>1.35*abs(dy))
+                if meaningful and -51<=p[1]<=133:
                     slot=min((0,1), key=lambda i:abs(centers[i]-p[0]-self.anchor))
                     if slot!=self.sel:self.action.append(('select',slot))
             elif inside(p,frames[self.slot]) and math.dist(p,self.start)<=8:
@@ -106,7 +111,7 @@ for sel in (0,1):
     assert a.dragging and abs(a.lens-target[0])<1e-6 and not a.action
     a.end(target);assert a.action==[('select',other)] and a.lens is None
     a=Track(sel,target);a.end(target);assert a.action==[('tap',other)]
-    a=Track(sel,start);a.move(target);a.move((target[0],160));a.end(target)
+    a=Track(sel,start);a.move(target);a.move((target[0],160));assert a.dragging and a.lens==target[0];a.end((target[0],160))
     assert not a.action and a.lens is None
     a=Track(sel,start);a.move(target);a.abort();a.end(target);assert not a.action
     a=Track(sel,start);a.move(target);a.end(target,False);assert not a.action
@@ -145,7 +150,7 @@ for sel in (0,1):
         actual=originating_slot
         b=Track(actual,(x,40));b.move((other,40));b.end((other,40))
         assert b.action==[('select',1-originating_slot)]
-        b=Track(1-originating_slot,(other,40));b.move((x,40));b.move((x,72));b.end((x,40))
+        b=Track(1-originating_slot,(other,40));b.move((x,40));b.move((x,72));b.abort();b.end((x,40))
         assert not b.action and b.lens is None
         c=Track(1-originating_slot,(other,40));c.move((x,40));c.end((x,40))
         assert c.action==[('select',originating_slot)]
@@ -153,11 +158,39 @@ for sel in (0,1):
 # expanded visual bounds. A return after small non-horizontal excursion
 # cannot exploit the reversal-near-origin exception.
 a=Track(0,(120,40));a.move((127,40));a.end((123,61));assert not a.action
-# Coalesced first move with vertical departure must cancel just like sampled movement.
-for samples in (((102.5,70),),((62.5,46),(102.5,70))):
-    a=Track(0,(52.5,40))
-    for p in samples:a.move(p)
-    a.end((149.5,40));assert not a.action
+# Independent strict acquisition: unknown high-dy coalesced first sample
+# does not start a drag. Once captured, the same out-of-bar motion instead
+# remains latched; subsequent true UIKit cancellation still rolls back.
+a=Track(0,(52.5,40));a.move((102.5,70));a.end((149.5,40));assert not a.action
+for selected in (0,1):
+    start=centers[selected];dest=centers[1-selected]
+    # User reported a slight exit interrupts the lens. Test both directions,
+    # wide excursions, pauses, reversals and very far drag/re-entry.
+    for y in (-80,-12,0,12,70,85,110,160,300):
+        a=Track(selected,(start,40));a.move((start+(dest-start)*.12,40));assert a.dragging
+        a.move((dest,y));assert a.dragging and a.lens==dest
+        a.hold();assert a.dragging and a.lens==dest and not a.action
+        a.move((start,y));assert a.dragging and a.lens==start
+        a.move((dest,y));assert a.dragging and a.lens==dest
+        a.end((dest,40));assert a.action==[('select',1-selected)] and a.lens is None
+    for y in (-60,-51,-30,0,70,100,133,140):
+        a=Track(selected,(start,40));a.move((start+(dest-start)*.12,40));a.move((dest,y));a.end((dest,y))
+        assert a.action==([('select',1-selected)] if -51<=y<=133 else []), (selected,y,a.action)
+    a=Track(selected,(start,40));a.move((dest,40));a.move((dest,100));a.end((dest,100),False);assert not a.action
+    a=Track(selected,(start,40));a.move((dest,40));a.move((dest,100));a.abort();a.end((dest,40));assert not a.action
+# 6.3 V66 P1: short horizontal nudge followed by large vertical history
+# cannot commit even after returning to a nearly horizontal final point.
+for selected,start,direction in ((0,120,1),(1,80,-1)):
+    a=Track(selected,(start,40));a.move((start+7*direction,40));a.move((start+7*direction,-100))
+    assert a.dragging and a.lens is not None
+    a.end((start+7*direction,40));assert not a.action
+    # A real second same-window contact outside bottom-bar input can appear
+    # in UIEvent.allTouches without its callbacks reaching this receiver.
+    for when in ("move","end"):
+        a=Track(selected,(centers[selected],40));a.move((centers[1-selected],40));assert a.dragging
+        if when=="move":a.move((centers[1-selected],42),other=True);a.end((centers[1-selected],40))
+        else:a.end((centers[1-selected],40),other=True)
+        assert not a.action and a.lens is None
 # Fixed real hit areas, visual lens overlap preview and 1.20x artwork at
 # endpoint; both icons tinted at middle, neither actual tab selected.
 for host in range(180,1025):
@@ -227,4 +260,4 @@ for _ in range(20000):
         else:a.move(p,valid=event!=3)
     a.end((rng.uniform(-100,300),rng.uniform(-100,180)))
     assert len(a.action)<=1 and a.lens is None
-print("V65 continuous reversal, held lens/occupancy, fresh release/cancel rounds, 6.3 P1 vertical and contact quarantine, 845 widths x 3 lens positions, 20,000 transition-model sequences passed (not UIKit execution).")
+print("V66 out-of-capsule touch capture, release tolerance and rollback, continuous reversal, held lens/occupancy, strict acquisition and contact quarantine, 845 widths x 3 lens positions, 20,000 transition-model sequences passed (not UIKit execution).")
