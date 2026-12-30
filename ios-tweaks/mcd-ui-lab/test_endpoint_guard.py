@@ -607,7 +607,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 60" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 61" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -886,3 +886,11 @@ def identity_boundary(verified, account_change):
 assert identity_boundary(True,True)==('clear',False)
 assert identity_boundary(True,False)==('hold',False)
 print('V60 6.3 P1 fixes: account snapshot invalidation, late SwiftUI gate, interactive-cancel repair and arrow isolation passed')
+
+# V61: UIKit transition context lifetime is limited to its completion.
+# Copy cancellation into a scalar before scheduling delayed root repair.
+transition_completion=appear.split('completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){',1)[1].split('});',1)[0]
+ordered(transition_completion,'BOOL cancelled=ctx.isCancelled;','dispatch_async(dispatch_get_main_queue()','if(cancelled)')
+assert 'ctx' not in transition_completion.split('dispatch_async(dispatch_get_main_queue()',1)[1]
+assert 'root_return_cancelled' in transition_completion
+print('V61 transition completion captures only cancellation value before dispatch passed')

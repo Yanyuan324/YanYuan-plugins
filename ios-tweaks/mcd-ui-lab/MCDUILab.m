@@ -3314,9 +3314,13 @@ static void MCDObserveRootAppearance(Class cls){
             if(MCDParkedNavigation&&controller.transitionCoordinator){
                 __weak UIViewController *expected=controller;
                 [controller.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx){
+                    // The UIKit transition context is only valid during this
+                    // completion. Capture the scalar result here, never defer
+                    // a message to the context object onto the next run loop.
+                    BOOL cancelled=ctx.isCancelled;
                     dispatch_async(dispatch_get_main_queue(),^{
                         UIViewController *root=expected;if(!root||(root!=MCDRetainedHomeRoot&&root!=MCDRetainedMineRoot))return;
-                        if(ctx.isCancelled){MCDLogRecord(@"root_return_cancelled",root,1,0,0,NO);MCDParkRetainedChild(MCDActiveWindow());}
+                        if(cancelled){MCDLogRecord(@"root_return_cancelled",root,1,0,0,NO);MCDParkRetainedChild(MCDActiveWindow());}
                         else MCDRefreshBinding();
                     });
                 }];
