@@ -63,6 +63,21 @@ static inline unsigned mcd_dirty_endpoint(size_t n,size_t selected){
     if(n!=4&&n!=5)return 0;
     return selected==0?1u:selected==n-1?2u:0u;
 }
+// V27. A selection between opposite original endpoints only. No intermediate
+// item or re-selection may open the brief visual repair window.
+static inline bool mcd_endpoint_switch(size_t n,size_t from,size_t to){
+    return from!=to && mcd_dirty_endpoint(n,from) && mcd_dirty_endpoint(n,to);
+}
+static inline bool mcd_endpoint_live(double elapsed,unsigned ticks,bool sameContext){
+    return sameContext && elapsed>=0 && elapsed<0.100 && ticks<12;
+}
+// An early callback has no authority to change the width or hit geometry.
+typedef enum { MCD_PAIR_RECHECK, MCD_PAIR_REHIDE, MCD_PAIR_DEFER, MCD_PAIR_KEEP } MCDPairVisual;
+static inline MCDPairVisual mcd_pair_visual(bool exact,bool hidden,bool geometryIntact){
+    if(!exact)return MCD_PAIR_RECHECK;
+    if(!hidden)return MCD_PAIR_REHIDE;
+    return geometryIntact?MCD_PAIR_KEEP:MCD_PAIR_DEFER;
+}
 // Entry and request policy. A request is local to one foreground window.
 enum { MCD_SETTINGS_COUNT=7, MCD_MAX_POLLS=36 };
 static inline unsigned mcd_settings_label(const char *s) {
@@ -165,7 +180,8 @@ static inline bool mcd_mine_position(double home,double mine,double width) {
         home>0&&home<width/2&&mine>width/2&&mine<width&&mine>home;
 }
 static inline bool mcd_recovery_needed(bool bound,bool onMine,bool tabExperiment) {
-    return !bound||(onMine&&tabExperiment);
+    (void)onMine;(void)tabExperiment;
+    return !bound;
 }
 // Independent surface may select only the already verified endpoints.
 static inline size_t mcd_standalone_target(size_t count,bool mine){
@@ -178,5 +194,68 @@ static inline bool mcd_standalone_allowed(size_t count,size_t index,bool compact
 // visible root. No global or unrelated tab bar is affected.
 static inline bool mcd_bar_lock_eligible(bool activeLock,bool enabled,bool ownsHidden,bool sameBar,bool sameRoot,bool sameModel,bool panel) {
     return activeLock&&enabled&&ownsHidden&&sameBar&&sameRoot&&sameModel&&panel;
+}
+
+// V50 cold-start / first-entry bounded observation. One 600ms window per
+// page per process; event callbacks do the work, a short display link only
+// merges checks of an already confirmed attached table. Success, leaving
+// the page, background, modal or timeout all stop it for good.
+typedef enum { MCD_DIAG_HOME=0, MCD_DIAG_MINE=1, MCD_DIAG_TABS=2, MCD_DIAG_PAGE_COUNT=3 } MCDDiagPage;
+typedef enum {
+    MCD_DIAG_ZERO=0, MCD_DIAG_ROOT, MCD_DIAG_LAYOUT, MCD_DIAG_TABLE,
+    MCD_DIAG_SHAPE, MCD_DIAG_HIDDEN, MCD_DIAG_REEXPOSED, MCD_DIAG_READY,
+    MCD_DIAG_CLICKABLE, MCD_DIAG_STOP, MCD_DIAG_EVENT_COUNT
+} MCDDiagEvent;
+typedef enum {
+    MCD_OBSERVE_STOP_NONE=0, MCD_OBSERVE_STOP_SUCCESS, MCD_OBSERVE_STOP_TIMEOUT,
+    MCD_OBSERVE_STOP_LEAVE, MCD_OBSERVE_STOP_MODAL, MCD_OBSERVE_STOP_BACKGROUND,
+    MCD_OBSERVE_STOP_IDENTITY, MCD_OBSERVE_STOP_DISABLED
+} MCDObserveStop;
+enum { MCD_OBSERVE_MAX_TICKS=80 };
+static inline bool mcd_observe_can_start(bool armed,bool consumed,bool active,bool context,bool enabled) {
+    return armed && !consumed && !active && context && enabled;
+}
+static inline bool mcd_observe_live(double elapsed,unsigned ticks,bool sameGeneration,bool context,bool done) {
+    return sameGeneration && context && !done && isfinite(elapsed) &&
+           elapsed>=0 && elapsed<0.600 && ticks<MCD_OBSERVE_MAX_TICKS;
+}
+// A presenter lookup returning nil is not one state. Modal, keyboard and
+// inactive suspend standalone attempts without burning their retry budget;
+// a plain tab transition may still receive visual-only pre-display work on
+// an explicitly verified selected root, never structural changes.
+typedef enum {
+    MCD_PRESENTER_READY=0, MCD_PRESENTER_NO_WINDOW, MCD_PRESENTER_NON_KEY,
+    MCD_PRESENTER_KEYBOARD, MCD_PRESENTER_INACTIVE, MCD_PRESENTER_ALERT,
+    MCD_PRESENTER_MODAL, MCD_PRESENTER_TRANSITION, MCD_PRESENTER_DETACHED
+} MCDPresenterReason;
+typedef enum {
+    MCD_PRESENTER_ACT_ALLOW=0, MCD_PRESENTER_ACT_RETRY,
+    MCD_PRESENTER_ACT_SUSPEND, MCD_PRESENTER_ACT_VISUAL_ONLY
+} MCDPresenterAction;
+static inline MCDPresenterAction mcd_presenter_action(MCDPresenterReason reason) {
+    switch(reason) {
+        case MCD_PRESENTER_READY: return MCD_PRESENTER_ACT_ALLOW;
+        case MCD_PRESENTER_TRANSITION: return MCD_PRESENTER_ACT_VISUAL_ONLY;
+        case MCD_PRESENTER_KEYBOARD:
+        case MCD_PRESENTER_INACTIVE:
+        case MCD_PRESENTER_ALERT:
+        case MCD_PRESENTER_MODAL: return MCD_PRESENTER_ACT_SUSPEND;
+        default: return MCD_PRESENTER_ACT_RETRY;
+    }
+}
+static inline bool mcd_presenter_visual_allowed(MCDPresenterReason reason,bool selectedRoot,bool sensitive) {
+    return !sensitive && selectedRoot &&
+           (reason==MCD_PRESENTER_READY || reason==MCD_PRESENTER_TRANSITION);
+}
+// Standalone install/verify attempts are single-flight: a ready event
+// supersedes the queued 120ms fallback instead of running beside it.
+static inline bool mcd_attempt_current(unsigned long long scheduled,unsigned long long current,bool sameGeneration) {
+    return scheduled!=0 && scheduled==current && sameGeneration;
+}
+// Glass button frames are only a ready signal when the complete set is
+// finite, at least 44pt, ordered without overlap and vertically aligned.
+// The Objective-C side still revalidates window hit delivery itself.
+static inline bool mcd_glass_frames_legal(size_t count,size_t expected,bool finite,bool minSize,bool ordered,bool aligned) {
+    return expected>=2 && expected<=5 && count==expected && finite && minSize && ordered && aligned;
 }
 #endif

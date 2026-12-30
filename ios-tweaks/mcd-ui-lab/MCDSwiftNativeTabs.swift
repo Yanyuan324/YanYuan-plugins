@@ -23,8 +23,10 @@ private final class MCDNativeTabState: ObservableObject {
     private var settingsRequested = false
     @Published private(set) var glassFallback = false
     var glassFrames: [Int: CGRect] = [:]
+    private var lastNotifiedFrames: [Int: CGRect] = [:]
     private let selectAction: (Int) -> Void
     var settingsAction: (() -> Void)?
+    var readyAction: (() -> Void)?
     init(items: [Item], selected: Int, selectAction: @escaping (Int) -> Void) {
         self.items = items
         self.selection = selected
@@ -33,7 +35,39 @@ private final class MCDNativeTabState: ObservableObject {
     func activateGlassFallback() {
         guard !glassFallback else { return }
         glassFrames = [:]
+        lastNotifiedFrames = [:]
         glassFallback = true
+    }
+    // A ready signal only for the complete legal button set: finite,
+    // at least 44pt, ordered without overlap, vertically aligned.
+    // Identical frames never re-notify, and delivery is always async on
+    // the main queue, never inside the preference/layout pass itself.
+    // Objective-C revalidates model, safe area, window and hit delivery.
+    func noteFrames(_ frames: [Int: CGRect]) {
+        glassFrames = frames
+        guard glassFallback, frames.count == items.count,
+              frames != lastNotifiedFrames else { return }
+        var lastMaxX = -CGFloat.greatestFiniteMagnitude
+        var firstMinY: CGFloat?
+        var firstHeight: CGFloat?
+        for item in items {
+            guard let frame = frames[item.id],
+                  frame.minX.isFinite, frame.minY.isFinite,
+                  frame.width.isFinite, frame.height.isFinite,
+                  frame.width >= 44, frame.height >= 44,
+                  frame.minX >= lastMaxX - 1 else { return }
+            if let firstMinY, let firstHeight {
+                guard abs(frame.minY - firstMinY) <= 2,
+                      abs(frame.height - firstHeight) <= 2 else { return }
+            } else {
+                firstMinY = frame.minY
+                firstHeight = frame.height
+            }
+            lastMaxX = frame.maxX
+        }
+        lastNotifiedFrames = frames
+        let action = readyAction
+        DispatchQueue.main.async { action?() }
     }
     func request(_ index: Int) {
         guard items.contains(where: { $0.id == index }), draggingX == nil,
@@ -285,7 +319,7 @@ private struct MCDGlassTabsView: View {
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
         .coordinateSpace(name: "MCDGlassTabSurface")
-        .onPreferenceChange(MCDGlassFramesKey.self) { model.glassFrames = $0 }
+        .onPreferenceChange(MCDGlassFramesKey.self) { model.noteFrames($0) }
     }
 }
 
@@ -424,6 +458,9 @@ final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegat
     @objc(setSettingsAction:)
     func setSettingsAction(_ action: @escaping () -> Void) { model.settingsAction = action }
 
+    @objc(setReadyAction:)
+    func setReadyAction(_ action: @escaping () -> Void) { model.readyAction = action }
+
     @objc(activateGlassFallback)
     func activateGlassFallback() { model.activateGlassFallback() }
 
@@ -436,11 +473,22 @@ final class MCDSwiftNativeTabsHost: UIViewController, UIGestureRecognizerDelegat
               let root = hosting?.viewIfLoaded, model.glassFrames.count == model.items.count else { return nil }
         var frames: [NSValue] = []
         var last = -CGFloat.greatestFiniteMagnitude
+        var firstMinY: CGFloat?
+        var firstHeight: CGFloat?
         for item in model.items {
             guard let frame = model.glassFrames[item.id] else { return nil }
             let rect = root.convert(frame, to: view)
-            guard rect.width >= 44, rect.height >= 44, rect.minX >= last - 1,
+            guard rect.minX.isFinite, rect.minY.isFinite,
+                  rect.width.isFinite, rect.height.isFinite,
+                  rect.width >= 44, rect.height >= 44, rect.minX >= last - 1,
                   view.bounds.insetBy(dx: -1, dy: -1).contains(rect) else { return nil }
+            if let firstMinY, let firstHeight {
+                guard abs(rect.minY - firstMinY) <= 2,
+                      abs(rect.height - firstHeight) <= 2 else { return nil }
+            } else {
+                firstMinY = rect.minY
+                firstHeight = rect.height
+            }
             last = rect.maxX
             frames.append(NSValue(cgRect: rect))
         }

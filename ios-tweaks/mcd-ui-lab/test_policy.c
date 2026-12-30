@@ -167,7 +167,7 @@ int main(void) {
     assert(mcd_mine_position(55,385,440)); assert(!mcd_mine_position(330,110,440));
     assert(!mcd_mine_position(44,220,440)); assert(!mcd_mine_position(44,440,440));
     for(unsigned flags=0;flags<8;flags++)
-        assert(mcd_recovery_needed(flags&1,flags&2,flags&4)==(!(flags&1)||((flags&2)&&(flags&4))));
+        assert(mcd_recovery_needed(flags&1,flags&2,flags&4)==!(flags&1));
     for(size_t n=0;n<=7;n++){
         assert(mcd_standalone_target(n,false)==((n==4||n==5)?0:n));
         assert(mcd_standalone_target(n,true)==((n==4||n==5)?n-1:n));
@@ -190,5 +190,53 @@ int main(void) {
         assert(mcd_bar_lock_eligible(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64)==(flags==127));
     for(size_t n=0;n<=7;n++)for(size_t i=0;i<=7;i++)
         assert(mcd_dirty_endpoint(n,i)==((n==4||n==5)?i==0?1u:i==n-1?2u:0u:0u));
-    puts("V26 coalesced refresh + independent vector artwork + independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
+    for(size_t n=0;n<=7;n++)for(size_t from=0;from<=7;from++)for(size_t to=0;to<=7;to++)
+        assert(mcd_endpoint_switch(n,from,to)==((n==4||n==5)&&
+            ((from==0&&to==n-1)||(to==0&&from==n-1))));
+    assert(!mcd_endpoint_switch(5,(size_t)-1,0));
+    assert(mcd_endpoint_live(0,0,true)&&mcd_endpoint_live(.099,11,true));
+    assert(!mcd_endpoint_live(.100,0,true)&&!mcd_endpoint_live(.020,12,true));
+    assert(!mcd_endpoint_live(.01,1,false)&&!mcd_endpoint_live(-.1,1,true));
+    assert(!mcd_endpoint_live(NAN,0,true)&&!mcd_endpoint_live(INFINITY,0,true));
+    for(unsigned bits=0;bits<8;bits++)
+        assert(mcd_pair_visual(bits&1,bits&2,bits&4)==(!(bits&1)?MCD_PAIR_RECHECK:
+            !(bits&2)?MCD_PAIR_REHIDE:!(bits&4)?MCD_PAIR_DEFER:MCD_PAIR_KEEP));
+    // V50 bounded observation: one window, hard 600ms/tick/generation stops.
+    for(unsigned bits=0;bits<32;bits++)
+        assert(mcd_observe_can_start(bits&1,bits&2,bits&4,bits&8,bits&16)==(bits==25));
+    assert(mcd_observe_live(0,0,true,true,false));
+    assert(mcd_observe_live(.599,MCD_OBSERVE_MAX_TICKS-1,true,true,false));
+    assert(!mcd_observe_live(.600,0,true,true,false));
+    assert(!mcd_observe_live(.601,0,true,true,false));
+    assert(!mcd_observe_live(.100,MCD_OBSERVE_MAX_TICKS,true,true,false));
+    assert(!mcd_observe_live(.100,1,false,true,false));
+    assert(!mcd_observe_live(.100,1,true,false,false));
+    assert(!mcd_observe_live(.100,1,true,true,true));
+    assert(!mcd_observe_live(-.001,0,true,true,false));
+    assert(!mcd_observe_live(NAN,0,true,true,false));
+    assert(!mcd_observe_live(INFINITY,0,true,true,false));
+    // Presenter nil is classified; modal/keyboard/inactive never allow work.
+    assert(mcd_presenter_action(MCD_PRESENTER_READY)==MCD_PRESENTER_ACT_ALLOW);
+    assert(mcd_presenter_action(MCD_PRESENTER_TRANSITION)==MCD_PRESENTER_ACT_VISUAL_ONLY);
+    for(int reason=MCD_PRESENTER_KEYBOARD;reason<=MCD_PRESENTER_MODAL;reason++)
+        assert(mcd_presenter_action((MCDPresenterReason)reason)==MCD_PRESENTER_ACT_SUSPEND);
+    assert(mcd_presenter_action(MCD_PRESENTER_NO_WINDOW)==MCD_PRESENTER_ACT_RETRY);
+    assert(mcd_presenter_action(MCD_PRESENTER_NON_KEY)==MCD_PRESENTER_ACT_RETRY);
+    assert(mcd_presenter_action(MCD_PRESENTER_DETACHED)==MCD_PRESENTER_ACT_RETRY);
+    for(int reason=0;reason<=MCD_PRESENTER_DETACHED;reason++)for(unsigned bits=0;bits<4;bits++)
+        assert(mcd_presenter_visual_allowed((MCDPresenterReason)reason,bits&1,bits&2)==
+               (bits==1&&(reason==MCD_PRESENTER_READY||reason==MCD_PRESENTER_TRANSITION)));
+    // Single-flight attempts: superseded or stale-generation work is dead.
+    assert(mcd_attempt_current(7,7,true));
+    assert(!mcd_attempt_current(6,7,true));
+    assert(!mcd_attempt_current(7,7,false));
+    assert(!mcd_attempt_current(0,0,true));
+    // Glass ready frames need the complete, aligned, ordered set.
+    for(size_t count=0;count<=6;count++)for(size_t expected=0;expected<=6;expected++)
+      for(unsigned bits=0;bits<16;bits++)
+        assert(mcd_glass_frames_legal(count,expected,bits&1,bits&2,bits&4,bits&8)==
+               (bits==15&&count==expected&&expected>=2&&expected<=5));
+    // The lottery placeholder label can never become the badge kind.
+    assert(mcd_tab_kind("积分抽奖")==MCD_DRAW && mcd_tab_kind("积分抽奖")!=MCD_HOME);
+    puts("V50 bounded observation, presenter reasons, single-flight attempts and glass-frame legality passed; V27 endpoint switch (512 routes), timeout, pair visibility + coalesced refresh + independent vector artwork + independent target + compact fallback + independent entry + home/My fixed geometry + labels + confirmed native entry + manual diagnostic passed: 50 mapping cases; 112 manual capture/export cases; 64 eligibility states;  53136 tab cases, 256 title/row masks, exact row order and safe gap tests, 64 request states + lifecycle sequences");
 }

@@ -1,16 +1,11 @@
-# 衍远的轻哩源
+# 衍远的插件仓库
 
-轻哩插件源，在轻哩插件市场添加源地址：
+按平台分类维护，公告、更新日志、使用说明各自独立。已有插件源和订阅地址保持不变。
 
-`https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/index.json`
+| 分类 | 内容 | 公告 | 更新日志 |
+|---|---|---|---|
+| [轻哩插件](plugins/README.md) | 轻哩插件市场与合集/番剧预加载 | [公告](plugins/ANNOUNCEMENTS.md) | [更新日志](plugins/CHANGELOG.md) |
+| [Loon 插件与规则](loon/README.md) | 去广告、跳转、登录与分流规则 | [公告](loon/ANNOUNCEMENTS.md) | [更新日志](loon/CHANGELOG.md) |
+| [iOS 注入插件](ios-tweaks/README.md) | 麦当劳 UI 精简 dylib | [公告](ios-tweaks/ANNOUNCEMENTS.md) | [更新日志](ios-tweaks/CHANGELOG.md) |
 
-## 插件
-
-- **合集/番剧预加载**：看合集或番剧时提前缓存下一集和弹幕，并算好片头广告等空降片段，播完直接接上不用等缓冲。[更新日志](更新日志-合集番剧预加载.md)
-
-## Loon 插件
-
-- **重定向到轻哩**：浏览器打开哔哩哔哩视频/番剧链接自动跳轻哩。Loon 插件地址：`https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/重定向到轻哩.plugin`
-- **衍远直连规则**：Loon 规则订阅（策略选 DIRECT），手机和平板共用。`https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/衍远直连规则.list`
-- **衍远AI规则**：Loon 规则订阅（策略选日本时延优选），手机和平板共用。`https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/衍远AI规则.list`
-- **衍远Telegram规则**：Loon 规则订阅（策略选跨区时延优选）。`https://raw.githubusercontent.com/Yanyuan324/YanYuan-plugins/main/loon/衍远Telegram规则.list`
+各平台下的具体项目可单独维护，不混放更新公告或诊断文件。

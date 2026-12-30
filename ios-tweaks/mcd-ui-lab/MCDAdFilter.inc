@@ -108,40 +108,15 @@ static void MCDAdHookTaskClass(Class cls,SEL sel){
             if(MCDAdTaskDepth)return original(session,sel,request,done);
             NSURL *url=[request isKindOfClass:NSURLRequest.class]?[(NSURLRequest *)request URL]:[request isKindOfClass:NSURL.class]?request:nil;
             MCDAdKind k=MCDAdURL(url);
-            NSString *method=[request isKindOfClass:NSURLRequest.class]?[(NSURLRequest *)request HTTPMethod]:@"GET";
-            unsigned badgeTicket=done?MCDBadgeNetTicket(url,method):0;
             BOOL splash=done&&MCDAdEnabled(k)&&k==MCD_AD_SPLASH;
-            if(!done||(!splash&&!badgeTicket))return original(session,sel,request,done);
+            if(!splash)return original(session,sel,request,done);
             MCDAdCompletion filtered=^(NSData *data,NSURLResponse *response,NSError *error){
-                if(badgeTicket){@try{MCDBadgeNetObserveResponse(url,method,data,response,error,badgeTicket);}@catch(__unused NSException *e){}}
                 done(splash?MCDAdFilterBody(k,response,data,error):data,response,error);
             };
             MCDAdTaskDepth++;
             @try{return original(session,sel,request,filtered);}@finally{MCDAdTaskDepth--;}
         });
         if(!MCDAdReplace(cls,sel,replacement))imp_removeBlock(replacement);
-    }
-}
-// Delegate-driven badge tasks carry the epoch from their exact creation.
-// An old request that starts receiving data after a login transition must
-// never be accepted under the new user's account.
-static void MCDHookBadgeDataTaskClass(Class cls,SEL sel){
-    if(!cls)return;
-    @synchronized(MCDAdHookLock){
-        Method m=class_getInstanceMethod(cls,sel);if(!m||method_getNumberOfArguments(m)!=3)return;
-        char ret[8]={0},arg[8]={0};method_getReturnType(m,ret,sizeof(ret));method_getArgumentType(m,2,arg,sizeof(arg));
-        if(ret[0]!='@'||arg[0]!='@')return;
-        IMP raw=method_getImplementation(m);if(!raw||MCDAdAlready(raw))return;
-        NSURLSessionDataTask *(*original)(id,SEL,id)=(void *)raw;
-        IMP hook=imp_implementationWithBlock(^NSURLSessionDataTask *(NSURLSession *session,id request){
-            NSURL *url=[request isKindOfClass:NSURLRequest.class]?[(NSURLRequest *)request URL]:[request isKindOfClass:NSURL.class]?request:nil;
-            NSString *method=[request isKindOfClass:NSURLRequest.class]?[(NSURLRequest *)request HTTPMethod]:@"GET";
-            unsigned ticket=MCDBadgeNetTicket(url,method);
-            NSURLSessionDataTask *task=original(session,sel,request);
-            if(ticket){@try{MCDBadgeNetAttachTaskTicket(task,ticket);}@catch(__unused NSException *e){}}
-            return task;
-        });
-        if(!MCDAdReplace(cls,sel,hook))imp_removeBlock(hook);
     }
 }
 // Delegate-based data tasks are used by several networking libraries. Buffer
@@ -187,7 +162,7 @@ static BOOL MCDAdEligibleTask(NSURLSession *session,NSURLSessionDataTask *task){
 }
 static void MCDAdHookDelegate(NSURLSession *session){
     id delegate=session.delegate;
-    if((!MCDAdEnabled(MCD_AD_SPLASH)&&!MCDBadgeNetEnabled())||!delegate||session.delegateQueue.maxConcurrentOperationCount!=1)return;
+    if((!MCDAdEnabled(MCD_AD_SPLASH))||!delegate||session.delegateQueue.maxConcurrentOperationCount!=1)return;
     Class cls=object_getClass(delegate);
     const char *image=class_getImageName(cls);NSString *appPrefix=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
     if(!image||![[NSString stringWithUTF8String:image] hasPrefix:appPrefix])return;
@@ -207,7 +182,6 @@ static void MCDAdHookDelegate(NSURLSession *session){
         MCDAdDataIMP dataOriginal=(MCDAdDataIMP)dr;MCDAdDoneIMP doneOriginal=(MCDAdDoneIMP)cr;
         IMP dataHook=imp_implementationWithBlock(^(id target,NSURLSession *s,NSURLSessionDataTask *task,NSData *data){
             if(MCDAdDelegateDepth){dataOriginal(target,ds,s,task,data);return;}
-            if(MCDAdBoundDelegate(s,target)&&MCDBadgeNetEnabled()){@try{MCDBadgeNetObserveChunk(task,data);}@catch(__unused NSException *e){}}
             MCDLab23AdBody *state=objc_getAssociatedObject(task,&MCDAdBodyKey);
             if(!state&&MCDAdBoundDelegate(s,target)&&MCDAdEligibleTask(s,task)){
                 state=[MCDLab23AdBody new];state.data=[NSMutableData data];
@@ -225,7 +199,6 @@ static void MCDAdHookDelegate(NSURLSession *session){
         });
         IMP doneHook=imp_implementationWithBlock(^(id target,NSURLSession *s,NSURLSessionTask *task,NSError *error){
             if(MCDAdDelegateDepth){doneOriginal(target,cs,s,task,error);return;}
-            @try{MCDBadgeNetObserveDone(task,error);}@catch(__unused NSException *e){}
             MCDLab23AdBody *state=objc_getAssociatedObject(task,&MCDAdBodyKey);
             MCDAdDelegateDepth++;
             @try{
@@ -246,16 +219,14 @@ static void MCDAdHookDelegate(NSURLSession *session){
     }
 }
 static void MCDAdHookSession(NSURLSession *session){
-    if(!session||(!atomic_load(&MCDAdFlags)&&!MCDBadgeNetEnabled()))return;
+    if(!session||(!atomic_load(&MCDAdFlags)))return;
     Class cls=object_getClass(session);
     MCDAdHookTaskClass(cls,@selector(dataTaskWithRequest:completionHandler:));
     MCDAdHookTaskClass(cls,@selector(dataTaskWithURL:completionHandler:));
-    MCDHookBadgeDataTaskClass(cls,@selector(dataTaskWithRequest:));
-    MCDHookBadgeDataTaskClass(cls,@selector(dataTaskWithURL:));
     MCDAdHookDelegate(session);
 }
 static void MCDAdInstall(void){
-    if(!atomic_load(&MCDAdFlags)&&!MCDBadgeNetEnabled())return;
+    if(!atomic_load(&MCDAdFlags))return;
     static dispatch_once_t once;
     dispatch_once(&once,^{
         MCDAdHookLock=[NSObject new];MCDAdHookIMPs=[NSMutableSet set];MCDAdDelegatePairs=[NSMutableDictionary dictionary];
@@ -279,7 +250,5 @@ static void MCDAdInstall(void){
         }
         MCDAdHookTaskClass(NSURLSession.class,@selector(dataTaskWithRequest:completionHandler:));
         MCDAdHookTaskClass(NSURLSession.class,@selector(dataTaskWithURL:completionHandler:));
-        MCDHookBadgeDataTaskClass(NSURLSession.class,@selector(dataTaskWithRequest:));
-        MCDHookBadgeDataTaskClass(NSURLSession.class,@selector(dataTaskWithURL:));
     });
 }

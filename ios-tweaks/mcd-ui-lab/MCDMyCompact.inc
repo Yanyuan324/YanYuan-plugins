@@ -6,8 +6,9 @@ static BOOL MCDCanRelayout(UITableView *table) {
 static BOOL MCDRecalculateHeights(UITableView *table) {
     if(!MCDCanRelayout(table))return NO;
     MCDUpdatingHeights=YES;
-    [UIView performWithoutAnimation:^{[table beginUpdates];[table endUpdates];}];
-    MCDUpdatingHeights=NO;return YES;
+    @try{[UIView performWithoutAnimation:^{[table beginUpdates];[table endUpdates];}];}
+    @finally{MCDUpdatingHeights=NO;}
+    return YES;
 }
 static void MCDQueueHeightRestore(UITableView *table) {
     if(!table)return;
@@ -25,16 +26,58 @@ static BOOL MCDFlushHeightRestore(UITableView *table) {
 static __weak UITableView *MCDHomeScopedTable;
 static __weak id<UITableViewDataSource> MCDHomeScopedSource;
 static __weak id<UITableViewDelegate> MCDHomeScopedDelegate;
+static BOOL MCDHomeScopedVerified=NO;
+// V50: the Mine table may be observed before (or without) the row-height
+// proxy, so first-entry card arrival is an event, not a timer phase. The
+// delegate snapshot is the app's original delegate; the proxy, when it
+// later installs on this same table, must wrap exactly that delegate.
+static __weak UITableView *MCDMineScopedTable;
+static __weak id<UITableViewDataSource> MCDMineScopedSource;
+static __weak id<UITableViewDelegate> MCDMineScopedDelegate;
+static BOOL MCDMineScopedVerified=NO;
+static NSHashTable<UIView *> *MCDMineEarlyHidden;
+static void MCDReleaseMineEarly(void){
+    NSHashTable *old=MCDMineEarlyHidden;MCDMineEarlyHidden=nil;
+    for(UIView *v in old.allObjects)
+        if(v.hidden&&![MCDHiddenRecords objectForKey:v])v.hidden=NO;
+}
+// Same-pass handoff from provisional layout hiding to a recorded hide:
+// unhide and re-hide inside one main-thread pass, so no frame can show it.
+static void MCDMineEarlyFormalize(UIView *v){
+    if(v&&[MCDMineEarlyHidden containsObject:v]){
+        [MCDMineEarlyHidden removeObject:v];
+        if(v.hidden&&![MCDHiddenRecords objectForKey:v])v.hidden=NO;
+    }
+}
 static void MCDMarkScopedDirty(UITableView *table,BOOL reload);
+static void MCDHomeEarlyPass(UITableView *t);
+static void MCDMineLayoutReview(UITableView *t);
 static void MCDRestoreHomeTableObservation(void){
+    MCDReleaseEarlyHome();
     UITableView *table=MCDHomeScopedTable;
     MCDHomeScopedTable=nil;MCDHomeScopedSource=nil;MCDHomeScopedDelegate=nil;
-    if(table&&object_getClass(table)==MCDScopedTableClass&&table!=MCDMyDelegate.table)
+    MCDHomeScopedVerified=NO;
+    if(table&&object_getClass(table)==MCDScopedTableClass&&table!=MCDMyDelegate.table&&table!=MCDMineScopedTable)
         object_setClass(table,UITableView.class);
 }
-static void MCDScopedInvalidate(UITableView *table) {
+static void MCDRestoreMineTableObservation(void){
+    MCDReleaseMineEarly();
+    UITableView *table=MCDMineScopedTable;
+    MCDMineScopedTable=nil;MCDMineScopedSource=nil;MCDMineScopedDelegate=nil;
+    MCDMineScopedVerified=NO;
+    if(table&&object_getClass(table)==MCDScopedTableClass&&table!=MCDMyDelegate.table&&table!=MCDHomeScopedTable)
+        object_setClass(table,UITableView.class);
+}
+static void MCDScopedInvalidate(UITableView *table,SEL cmd) {
+    // invalid alone makes every height/selection callback fall back to the
+    // original delegate; keeping hiddenPaths avoids state churn while the
+    // outer stable pass rebuilds the mapping atomically.
     if(NSThread.isMainThread&&MCDMyDelegate.table==table && !MCDUpdatingHeights){
-        MCDMyDelegate.invalid=YES;MCDMyDelegate.hiddenPaths=[NSSet set];
+        MCDMineShieldBegin(table,YES);
+        NSInteger cause=cmd==@selector(reloadData)?1:cmd==@selector(setDataSource:)?2:
+            cmd==@selector(reconfigureRowsAtIndexPaths:)?3:cmd==@selector(performBatchUpdates:completion:)?4:5;
+        MCDLogRecord(@"mine_list_invalidated",table,MCDMyDelegate.mapping.count,MCDMyDelegate.hiddenPaths.count,cause,YES);
+        MCDMyDelegate.invalid=YES;
     }
 }
 static IMP MCDBaseTableIMP(SEL cmd){return class_getMethodImplementation(UITableView.class,cmd);}
@@ -43,14 +86,17 @@ static void MCDScopedLayout(UITableView *t,SEL cmd){
     // Update only the already-owned inert background after UIKit layout.
     // Never trigger beginUpdates/reloadData, row queries or delegate changes.
     if(MCDMyDelegate.table==t&&t.delegate==MCDMyDelegate)MCDRefreshMyBottomFillGeometry(t);
+    if(t==MCDHomeScopedTable)MCDHomeEarlyPass(t);
+    if(t==MCDMineScopedTable)MCDMineLayoutReview(t);
+    MCDGuardVisualPass(nil,t);
     MCDMarkScopedDirty(t,NO);
 }
-static void MCDScopedNoArg(UITableView *t,SEL cmd){MCDScopedInvalidate(t);((void(*)(id,SEL))MCDBaseTableIMP(cmd))(t,cmd);MCDMarkScopedDirty(t,YES);}
-static void MCDScopedObject(UITableView *t,SEL cmd,id obj){MCDScopedInvalidate(t);((void(*)(id,SEL,id))MCDBaseTableIMP(cmd))(t,cmd,obj);MCDMarkScopedDirty(t,YES);}
-static void MCDScopedAnimated(UITableView *t,SEL cmd,id paths,UITableViewRowAnimation anim){MCDScopedInvalidate(t);((void(*)(id,SEL,id,UITableViewRowAnimation))MCDBaseTableIMP(cmd))(t,cmd,paths,anim);MCDMarkScopedDirty(t,YES);}
-static void MCDScopedMoveRow(UITableView *t,SEL cmd,NSIndexPath *a,NSIndexPath *b){MCDScopedInvalidate(t);((void(*)(id,SEL,id,id))MCDBaseTableIMP(cmd))(t,cmd,a,b);MCDMarkScopedDirty(t,YES);}
-static void MCDScopedMoveSection(UITableView *t,SEL cmd,NSInteger a,NSInteger b){MCDScopedInvalidate(t);((void(*)(id,SEL,NSInteger,NSInteger))MCDBaseTableIMP(cmd))(t,cmd,a,b);MCDMarkScopedDirty(t,YES);}
-static void MCDScopedBatch(UITableView *t,SEL cmd,void(^updates)(void),void(^completion)(BOOL)){MCDScopedInvalidate(t);((void(*)(id,SEL,id,id))MCDBaseTableIMP(cmd))(t,cmd,updates,completion);MCDMarkScopedDirty(t,YES);}
+static void MCDScopedNoArg(UITableView *t,SEL cmd){MCDScopedInvalidate(t,cmd);((void(*)(id,SEL))MCDBaseTableIMP(cmd))(t,cmd);MCDMarkScopedDirty(t,YES);}
+static void MCDScopedObject(UITableView *t,SEL cmd,id obj){MCDScopedInvalidate(t,cmd);((void(*)(id,SEL,id))MCDBaseTableIMP(cmd))(t,cmd,obj);MCDMarkScopedDirty(t,YES);}
+static void MCDScopedAnimated(UITableView *t,SEL cmd,id paths,UITableViewRowAnimation anim){MCDScopedInvalidate(t,cmd);((void(*)(id,SEL,id,UITableViewRowAnimation))MCDBaseTableIMP(cmd))(t,cmd,paths,anim);MCDMarkScopedDirty(t,YES);}
+static void MCDScopedMoveRow(UITableView *t,SEL cmd,NSIndexPath *a,NSIndexPath *b){MCDScopedInvalidate(t,cmd);((void(*)(id,SEL,id,id))MCDBaseTableIMP(cmd))(t,cmd,a,b);MCDMarkScopedDirty(t,YES);}
+static void MCDScopedMoveSection(UITableView *t,SEL cmd,NSInteger a,NSInteger b){MCDScopedInvalidate(t,cmd);((void(*)(id,SEL,NSInteger,NSInteger))MCDBaseTableIMP(cmd))(t,cmd,a,b);MCDMarkScopedDirty(t,YES);}
+static void MCDScopedBatch(UITableView *t,SEL cmd,void(^updates)(void),void(^completion)(BOOL)){MCDScopedInvalidate(t,cmd);((void(*)(id,SEL,id,id))MCDBaseTableIMP(cmd))(t,cmd,updates,completion);MCDMarkScopedDirty(t,YES);}
 static BOOL MCDAddScopedMethod(Class cls,SEL selector,IMP imp){
     Method m=class_getInstanceMethod(UITableView.class,selector);
     return !m||class_addMethod(cls,selector,imp,method_getTypeEncoding(m));
@@ -91,20 +137,28 @@ static void MCDObserveKnownHomeTable(UIViewController *root){
        MCDHomeScopedTable.dataSource!=MCDHomeScopedSource||MCDHomeScopedTable.delegate!=MCDHomeScopedDelegate||
        object_getClass(MCDHomeScopedTable)!=MCDScopedTableClass||
        (candidate&&candidate!=MCDHomeScopedTable)))MCDRestoreHomeTableObservation();
+    if(candidate&&candidate==MCDHomeScopedTable)MCDHomeScopedVerified=YES;
     if(MCDHomeScopedTable||!candidate||!candidate.dataSource||!candidate.delegate||
        candidate==MCDMyDelegate.table||object_getClass(candidate)!=UITableView.class)return;
     if(MCDInstallScopedObservation(candidate)){
         MCDHomeScopedTable=candidate;MCDHomeScopedSource=candidate.dataSource;MCDHomeScopedDelegate=candidate.delegate;
+        MCDHomeScopedVerified=YES;
     }
 }
 static void MCDStopMyCollapse(void) {
     if(!MCDMyDelegate)return;
     MCDLab14MyDelegate *proxy=MCDMyDelegate; UITableView *table=proxy.table;
+    MCDLogRecord(@"mine_list_stop",table,proxy.mapping.count,proxy.hiddenPaths.count,proxy.invalid,NO);
     proxy.invalid=YES;proxy.hiddenPaths=[NSSet set];
     id<UITableViewDelegate> original=proxy.original;
     if(table.delegate==proxy)table.delegate=original;
     if(table && object_getClass(table)==MCDScopedTableClass && proxy.originalTableClass)
         object_setClass(table,proxy.originalTableClass);
+    if(MCDMineScopedTable==table){
+        MCDReleaseMineEarly();
+        MCDMineScopedTable=nil;MCDMineScopedSource=nil;MCDMineScopedDelegate=nil;
+        MCDMineScopedVerified=NO;
+    }
     MCDMyDelegate=nil;MCDQueueHeightRestore(table);
 }
 __attribute__((unused)) static NSDictionary<NSIndexPath *,NSNumber *> *MCDMyFullMapping(UIWindow *w,UITableView *table) {
@@ -247,6 +301,7 @@ static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *t
             fresh[path]=kind;
         }
         if(!fresh.count){MCDMyLayoutFinding=@"原生刷新中，等待真实行重新校验";return;}
+        MCDLogRecord(@"mine_list_rebuild",table,proxy.mapping.count,fresh.count,[sig isEqual:proxy.signature],NO);
         proxy.mapping=fresh;proxy.signature=sig;proxy.invalid=NO;
     }
     if(!MCDFlushHeightRestore(table)){MCDMyLayoutFinding=@"等待恢复原行高";return;}
@@ -255,17 +310,24 @@ static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *t
         NSDictionary *mapping=MCDMyVisibleMapping(w,table);id<UITableViewDelegate> original=table.delegate;
         BOOL requested=NO;
         for(NSNumber *kind in mapping.allValues)if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue]){requested=YES;break;}
-        if(!requested){MCDMyLayoutFinding=@"等待所选项目的原生行匹配";return;}
-        if(!mapping||!original||!table.dataSource||object_getClass(table)!=UITableView.class){
+        if(!requested){MCDLogRecord(@"mine_list_wait",table,mapping.count,0,1,YES);MCDMyLayoutFinding=@"等待所选项目的原生行匹配";return;}
+        BOOL alreadyObserved=object_getClass(table)==MCDScopedTableClass&&
+            table==MCDMineScopedTable&&table.dataSource==MCDMineScopedSource&&
+            original==MCDMineScopedDelegate;
+        if(!mapping||!original||!table.dataSource||
+           (object_getClass(table)!=UITableView.class&&!alreadyObserved)){
             MCDMyLayoutFinding=@"等待识别所选列表行或校验已保存位置";return;
         }
         MCDLab14MyDelegate *proxy=[MCDLab14MyDelegate new];
         proxy.original=original;proxy.source=table.dataSource;proxy.table=table;proxy.tabs=MCDTabs(top);proxy.mineRoot=top;proxy.mineContainer=proxy.tabs.viewControllers.lastObject;
         proxy.mapping=mapping;proxy.signature=MCDTableSignature(table);proxy.hiddenPaths=[NSSet set];
         if(!proxy.signature)return;
-        proxy.originalTableClass=object_getClass(table);
-        if(!MCDInstallScopedObservation(table))return;
+        proxy.originalTableClass=UITableView.class;
+        if(object_getClass(table)==UITableView.class&&!MCDInstallScopedObservation(table))return;
+        if(object_getClass(table)!=MCDScopedTableClass)return;
+        MCDMineScopedTable=table;MCDMineScopedSource=table.dataSource;MCDMineScopedDelegate=original;
         MCDMyDelegate=proxy;table.delegate=proxy;
+        MCDLogRecord(@"mine_list_installed",table,proxy.mapping.count,proxy.hiddenPaths.count,proxy.invalid,NO);
     }
     MCDLab14MyDelegate *proxy=MCDMyDelegate;
     NSDictionary *observed=MCDMyVisibleMapping(w,table);
@@ -274,16 +336,27 @@ static void MCDUpdateMyCollapse(UIWindow *w,UIViewController *top,UITableView *t
         NSIndexPath *p=[table indexPathForCell:cell];NSNumber *expected=p?proxy.mapping[p]:nil;
         if(expected&&!MCDMyRawMatches(cell,expected.unsignedIntegerValue)){proxy.invalid=YES;break;}
     }
-    if(proxy.invalid){MCDStopMyCollapse();MCDMyLayoutFinding=@"列表结构改变，已恢复高度";return;}
+    if(proxy.invalid){MCDLogRecord(@"mine_list_invalid",table,proxy.mapping.count,proxy.hiddenPaths.count,1,NO);MCDStopMyCollapse();MCDMyLayoutFinding=@"列表结构改变，已恢复高度";return;}
     NSMutableSet *target=[NSMutableSet set];
     [proxy.mapping enumerateKeysAndObjectsUsingBlock:^(NSIndexPath *path,NSNumber *kind,__unused BOOL *stop){
         if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue])[target addObject:path];
     }];
     if(![target isEqualToSet:proxy.hiddenPaths]&&MCDCanRelayout(table)){
         for(UIView *v in MCDMyHidden.keyEnumerator.allObjects)if([[MCDMyHidden objectForKey:v] unsignedIntegerValue]>=5){
-            MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];
+            NSNumber *kind=[MCDMyHidden objectForKey:v];
+            MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:v];
+            NSIndexPath *path=r.cell?[table indexPathForCell:r.cell]:nil;
+            BOOL keep=r.table==table&&path&&[r.path isEqual:path]&&[target containsObject:path]&&
+                [proxy.mapping[path] isEqual:kind]&&MCDVisualStillOwned(v)&&MCDMyRawMatches(r.cell,kind.unsignedIntegerValue);
+            if(!keep){MCDLogRecord(@"mine_row_restore",v,kind.unsignedIntegerValue,path!=nil,v.hidden,NO);MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];}
         }
+        MCDLogRecord(@"mine_list_delta",table,proxy.hiddenPaths.count,target.count,proxy.mapping.count,NO);
+        if(MCDLogRecording)[proxy.mapping enumerateKeysAndObjectsUsingBlock:^(NSIndexPath *path,NSNumber *kind,__unused BOOL *stop){
+            MCDLogRecord(@"mine_map_row",table,kind.integerValue,path.section,path.row,YES);
+        }];
         proxy.hiddenPaths=target;MCDRecalculateHeights(table);
+        MCDLogRecord(@"mine_list_heights",table,proxy.mapping.count,proxy.hiddenPaths.count,proxy.invalid,NO);
     }
     MCDMyLayoutFinding=[NSString stringWithFormat:@"原生列表收起实验：%lu 项",(unsigned long)proxy.hiddenPaths.count];
+    MCDLogRecord(@"mine_list_state",table,proxy.mapping.count,proxy.hiddenPaths.count,proxy.invalid,YES);
 }

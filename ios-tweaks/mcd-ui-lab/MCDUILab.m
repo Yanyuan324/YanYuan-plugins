@@ -1,4 +1,6 @@
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <string.h>
 #import <Foundation/Foundation.h>
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
@@ -16,7 +18,6 @@
 #error Define MCD_TARGET_BUILD with the authorized exact app build.
 #endif
 
-#include "MCDBadgeNet.inc"
 #include "MCDAdFilter.inc"
 
 static BOOL MCDSkipText(UIView *v);
@@ -350,11 +351,6 @@ static void MCDCollectNodes(UIView *v, UIWindow *w, CGRect visible, NSInteger pa
         MCDCollectNodes(child,w,childBounds,(NSInteger)i,nodes,objects,indices,custom,budget,truncated,depth+1);
     }
 }
-static BOOL MCDBadgeRouteProbeEnabled=NO,MCDBadgeProbeSawList=NO;
-static NSDictionary *MCDBadgeRouteProbe(UIWindow *w,UIViewController *top);
-static void MCDBadgeRouteObservationStart(void);
-static void MCDBadgeRouteObservationStop(void);
-static NSArray *MCDBadgeRouteObservationEvents(void);
 static NSDictionary *MCDCollectPage(UIWindow *w, UIViewController *top) {
     NSMutableArray<NSMutableDictionary *> *nodes=[NSMutableArray array];
     NSMutableArray<UIView *> *objects=[NSMutableArray array];
@@ -432,7 +428,6 @@ static NSDictionary *MCDCollectPage(UIWindow *w, UIViewController *top) {
         @"truncated":@(truncated),@"homeWholeWindow":@(mask==3),@"homeCurrentPage":@(topHome),
         @"tabNodeIDs":tabIDs,@"nativeTabMapping":@(mapping),@"mappingStatus":mappingStatus,@"voiceOver":@(UIAccessibilityIsVoiceOverRunning()),
         @"switchControl":@(UIAccessibilityIsSwitchControlRunning())} mutableCopy];
-    if(MCDBadgeRouteProbeEnabled){NSDictionary *probe=MCDBadgeRouteProbe(w,top);if(probe)report[@"badgeRouteProbe"]=probe;}
     return report;
 }
 // V11: read-only, user-driven. A non-key compact window isolates controls from
@@ -462,33 +457,55 @@ static BOOL MCDSensitiveController(UIViewController *top) {
     }
     return NO;
 }
-static UIViewController *MCDDiagnosticPresenter(UIWindow *w) {
-    if (!w || !w.isKeyWindow || MCDKeyboard || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return nil;
-    UIViewController *root=w.rootViewController,*top=MCDTop(root);
-    if (!top || top.viewIfLoaded.window!=w ||
-        [top isKindOfClass:UIAlertController.class] || [top isKindOfClass:UIActivityViewController.class]) return nil;
-    for (UIViewController *c=top;c;c=c.parentViewController) {
-        if (c.presentedViewController || c.isBeingPresented || c.isBeingDismissed ||
-            c.isMovingToParentViewController || c.isMovingFromParentViewController || c.transitionCoordinator) return nil;
-        if (c.presentingViewController) {
-            // Accept a stable fullscreen presented container, not an alert,
-            // sheet or partially covering page.
-            if (c.modalPresentationStyle!=UIModalPresentationFullScreen ||
-                !c.viewIfLoaded || c.viewIfLoaded.window!=w ||
-                !CGRectContainsRect(CGRectInset(MCDRect(c.viewIfLoaded,w),-2,-2),w.bounds)) return nil;
+// V50: nil from the presenter lookup is classified, never treated as one
+// safe state. Modal/alert/keyboard/inactive suspend work; only a plain tab
+// transition on an explicitly verified selected root may receive the
+// visual-only pre-display pass. Structural work still requires READY.
+static UIViewController *MCDDiagnosticPresenterWithReason(UIWindow *w,MCDPresenterReason *reasonOut) {
+    MCDPresenterReason reason=MCD_PRESENTER_READY;
+    UIViewController *result=nil;
+    if (!w) reason=MCD_PRESENTER_NO_WINDOW;
+    else if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) reason=MCD_PRESENTER_INACTIVE;
+    else if (MCDKeyboard) reason=MCD_PRESENTER_KEYBOARD;
+    else if (!w.isKeyWindow) reason=MCD_PRESENTER_NON_KEY;
+    else {
+        UIViewController *root=w.rootViewController,*top=MCDTop(root);
+        if (!top || top.viewIfLoaded.window!=w) reason=MCD_PRESENTER_DETACHED;
+        else if ([top isKindOfClass:UIAlertController.class] ||
+                 [top isKindOfClass:UIActivityViewController.class]) reason=MCD_PRESENTER_ALERT;
+        else {
+            // Modal evidence outranks transition evidence: a presenting
+            // animation is still a modal, not a tab switch.
+            for (UIViewController *c=top;c && reason==MCD_PRESENTER_READY;c=c.parentViewController) {
+                if (c.presentedViewController) reason=MCD_PRESENTER_MODAL;
+                else if (c.presentingViewController &&
+                         (c.modalPresentationStyle!=UIModalPresentationFullScreen ||
+                          !c.viewIfLoaded || c.viewIfLoaded.window!=w ||
+                          !CGRectContainsRect(CGRectInset(MCDRect(c.viewIfLoaded,w),-2,-2),w.bounds)))
+                    reason=MCD_PRESENTER_MODAL;
+            }
+            for (UIViewController *c=top;c && reason==MCD_PRESENTER_READY;c=c.parentViewController) {
+                if (c.isBeingPresented || c.isBeingDismissed ||
+                    c.isMovingToParentViewController || c.isMovingFromParentViewController ||
+                    c.transitionCoordinator) reason=MCD_PRESENTER_TRANSITION;
+            }
+            if (reason==MCD_PRESENTER_READY) result=top;
         }
     }
-    return top;
+    if (reasonOut) *reasonOut=reason;
+    return result;
+}
+static UIViewController *MCDDiagnosticPresenter(UIWindow *w) {
+    return MCDDiagnosticPresenterWithReason(w,NULL);
 }
 static NSData *MCDReportData(void) {
     NSMutableDictionary *data=[@{@"schema":@"mcd-ui-diagnostic-11",
         @"labelLegend":MCDKnownNames(),@"pages":MCDPages?:@[]} mutableCopy];
-    if(MCDBadgeRouteProbeEnabled)data[@"badgeRouteEvents"]=MCDBadgeRouteObservationEvents();
     return [NSJSONSerialization dataWithJSONObject:data options:NSJSONWritingSortedKeys error:nil];
 }
 static void MCDStopPanel(void) {
     ++MCDExportGeneration;
-    MCDArmed=NO;MCDBadgeRouteObservationStop();MCDBadgeRouteProbeEnabled=NO;MCDBadgeProbeSawList=NO;
+    MCDArmed=NO;
     [MCDPanelTimer invalidate]; MCDPanelTimer=nil;
     MCDPanel.hidden=YES; MCDPanel.rootViewController=nil; MCDPanel=nil;
     MCDStatus=nil; MCDCaptureButton=nil; MCDFinishButton=nil;
@@ -515,7 +532,6 @@ static void MCDFinishNow(void) {
     UIViewController *top=MCDDiagnosticPresenter(w);
     if (!top || MCDSensitiveController(top)) { MCDSetStatus(@"返回公开页后再导出"); return; }
     MCDFinished=YES;
-    MCDBadgeRouteObservationStop();
     NSMutableArray<NSData *> *parts=[NSMutableArray array];
     NSData *data=MCDReportData();
     const NSUInteger maxPart=4*1024*1024;
@@ -523,7 +539,6 @@ static void MCDFinishNow(void) {
     else for (NSUInteger i=0;i<MCDPages.count;i++) {
         NSMutableDictionary *chunk=[@{@"schema":@"mcd-ui-diagnostic-11",
             @"part":@(i+1),@"totalParts":@(MCDPages.count),@"labelLegend":MCDKnownNames(),@"pages":@[MCDPages[i]]} mutableCopy];
-        if(MCDBadgeRouteProbeEnabled)chunk[@"badgeRouteEvents"]=MCDBadgeRouteObservationEvents();
         NSData *part=[NSJSONSerialization dataWithJSONObject:chunk options:NSJSONWritingSortedKeys error:nil];
         if (!part.length || part.length>maxPart) { [parts removeAllObjects]; break; }
         [parts addObject:part];
@@ -648,7 +663,7 @@ static void MCDRefreshPanel(void) {
     MCDPanel.hidden=NO; // Do not call makeKeyWindow or makeKeyAndVisible.
 }
 static void MCDArm(void) {
-    MCDArmed=YES; MCDFinished=NO; MCDBadgeRouteProbeEnabled=NO;MCDBadgeProbeSawList=NO;MCDPages=[NSMutableArray array];
+    MCDArmed=YES; MCDFinished=NO; MCDPages=[NSMutableArray array];
     MCDSetStatus(@"仅公开页面 · 已采集 0/5 页");
     [MCDPanelTimer invalidate];
     MCDPanelTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshPanel(); }];
@@ -668,12 +683,156 @@ static __weak UIView *MCDMarketingContent,*MCDYellowContent;
 static __weak UIView *MCDPartyCard,*MCDCorpCard,*MCDCardParent;
 static BOOL MCDMarketingApplied=NO, MCDYellowApplied=NO;
 static __weak UIViewController *MCDSettings;
+static BOOL MCDMenuPending=NO;
 static NSUInteger MCDMenuGeneration=0;
 static __weak UIWindow *MCDRequestedWindow;
 static __weak UIControl *MCDRequestedControl;
 static NSString *MCDLastFinding=@"尚未验证";
 static NSString *MCDModuleContextFinding=@"等待根页面识别";
 static NSString *MCDHomeStatus=@"等待首页实际应用";
+#include "MCDLog.inc"
+static CFTimeInterval MCDColdStarted;
+static uint64_t MCDColdKey,MCDColdActive,MCDColdRoot,MCDColdSkin,MCDColdMarketing,MCDColdTabs,MCDColdPrize,MCDColdWallet;
+static void MCDColdMark(uint64_t *slot){
+    if(!MCDColdStarted||*slot||!NSThread.isMainThread)return;
+    double ms=(CACurrentMediaTime()-MCDColdStarted)*1000.0;
+    if(isfinite(ms)&&ms>=0&&ms<86400000){
+        *slot=(uint64_t)ms+1;
+        NSString *name=slot==&MCDColdKey?@"window":slot==&MCDColdActive?@"active":slot==&MCDColdRoot?@"root":slot==&MCDColdSkin?@"skin_first":slot==&MCDColdMarketing?@"marketing_first":slot==&MCDColdTabs?@"tabs_first":slot==&MCDColdPrize?@"prize_first":@"wallet_first";
+        MCDLogRecord(name,nil,0,0,0,NO);
+    }
+}
+static NSString *MCDColdValue(uint64_t slot){return slot?[NSString stringWithFormat:@"%llu ms",(unsigned long long)(slot-1)]:@"未观测";}
+static NSString *MCDColdStatus(void){
+    return [NSString stringWithFormat:@"首次命中：窗口 %@ / 活动态 %@ / 根页 %@\n皮肤 %@ / 营销 %@ / 底栏 %@\n奖品 %@ / 钱包 %@",MCDColdValue(MCDColdKey),MCDColdValue(MCDColdActive),MCDColdValue(MCDColdRoot),MCDColdValue(MCDColdSkin),MCDColdValue(MCDColdMarketing),MCDColdValue(MCDColdTabs),MCDColdValue(MCDColdPrize),MCDColdValue(MCDColdWallet)];
+}
+// V50 per-page anonymous diagnostics: fixed page/event enums, relative
+// milliseconds and counts only. No user text, images, account or network
+// data. Each page has its own zero (home/mine observation start, glass
+// trial install), so first-entry timing no longer includes user dwell.
+static CFTimeInterval MCDDiagZero[MCD_DIAG_PAGE_COUNT];
+static uint64_t MCDDiagMs[MCD_DIAG_PAGE_COUNT][MCD_DIAG_EVENT_COUNT];
+static unsigned MCDDiagReexposed[MCD_DIAG_PAGE_COUNT];
+static unsigned MCDDiagAttempts[MCD_DIAG_PAGE_COUNT];
+static int MCDDiagStopReason[MCD_DIAG_PAGE_COUNT];
+static void MCDDiagStart(MCDDiagPage page){
+    if(page<0||page>=MCD_DIAG_PAGE_COUNT||MCDDiagZero[page]||!NSThread.isMainThread)return;
+    MCDDiagZero[page]=CACurrentMediaTime();
+    MCDDiagMs[page][MCD_DIAG_ZERO]=1; // 0ms with the +1 sentinel
+}
+static void MCDDiagMark(MCDDiagPage page,MCDDiagEvent event){
+    if(page<0||page>=MCD_DIAG_PAGE_COUNT||event<0||event>=MCD_DIAG_EVENT_COUNT||
+       !MCDDiagZero[page]||MCDDiagMs[page][event]||!NSThread.isMainThread)return;
+    double ms=(CACurrentMediaTime()-MCDDiagZero[page])*1000.0;
+    if(isfinite(ms)&&ms>=0&&ms<86400000){
+        MCDDiagMs[page][event]=(uint64_t)ms+1;
+        NSString *name=@"page_event";
+        switch(event){
+            case MCD_DIAG_ROOT:name=@"page_root";break;
+            case MCD_DIAG_TABLE:name=@"page_table";break;
+            case MCD_DIAG_LAYOUT:name=@"page_layout";break;
+            case MCD_DIAG_SHAPE:name=@"page_shape";break;
+            case MCD_DIAG_HIDDEN:name=@"page_hide";break;
+            case MCD_DIAG_REEXPOSED:name=@"page_reexpose";break;
+            case MCD_DIAG_READY:name=@"page_ready";break;
+            case MCD_DIAG_CLICKABLE:name=@"page_clickable";break;
+            default:break;
+        }
+        MCDLogRecord(name,nil,page,event,0,NO);
+    }
+}
+static void MCDDiagNoteReexposed(MCDDiagPage page){
+    if(page<0||page>=MCD_DIAG_PAGE_COUNT||!MCDDiagZero[page])return;
+    ++MCDDiagReexposed[page];MCDDiagMark(page,MCD_DIAG_REEXPOSED);
+    MCDLogRecord(@"reexpose",nil,page,MCDDiagReexposed[page],0,YES);
+}
+static NSString *MCDDiagValue(MCDDiagPage page,MCDDiagEvent event){
+    uint64_t slot=MCDDiagMs[page][event];
+    return slot?[NSString stringWithFormat:@"%llu",(unsigned long long)(slot-1)]:@"-";
+}
+static NSString *MCDDiagStopName(int reason){
+    switch(reason){
+        case MCD_OBSERVE_STOP_SUCCESS:return @"成功";
+        case MCD_OBSERVE_STOP_TIMEOUT:return @"超时";
+        case MCD_OBSERVE_STOP_LEAVE:return @"离页";
+        case MCD_OBSERVE_STOP_MODAL:return @"模态";
+        case MCD_OBSERVE_STOP_BACKGROUND:return @"后台";
+        case MCD_OBSERVE_STOP_IDENTITY:return @"身份变化";
+        case MCD_OBSERVE_STOP_DISABLED:return @"已关闭";
+        default:return @"进行中";
+    }
+}
+static NSString *MCDDiagStatus(void){
+    return [NSString stringWithFormat:
+        @"V56首页观察(ms)：根%@ 表%@ 形%@ 隐%@ 露%@(%u) 停%@\nV56我的前三卡观察(ms)：根%@ 表%@ 形%@ 隐%@ 露%@(%u) 停%@\nV56玻璃(ms)：帧%@ 可点%@ 尝试%u",
+        MCDDiagValue(MCD_DIAG_HOME,MCD_DIAG_ROOT),MCDDiagValue(MCD_DIAG_HOME,MCD_DIAG_TABLE),
+        MCDDiagValue(MCD_DIAG_HOME,MCD_DIAG_SHAPE),MCDDiagValue(MCD_DIAG_HOME,MCD_DIAG_HIDDEN),
+        MCDDiagValue(MCD_DIAG_HOME,MCD_DIAG_REEXPOSED),MCDDiagReexposed[MCD_DIAG_HOME],
+        MCDDiagStopName(MCDDiagStopReason[MCD_DIAG_HOME]),
+        MCDDiagValue(MCD_DIAG_MINE,MCD_DIAG_ROOT),MCDDiagValue(MCD_DIAG_MINE,MCD_DIAG_TABLE),
+        MCDDiagValue(MCD_DIAG_MINE,MCD_DIAG_SHAPE),MCDDiagValue(MCD_DIAG_MINE,MCD_DIAG_HIDDEN),
+        MCDDiagValue(MCD_DIAG_MINE,MCD_DIAG_REEXPOSED),MCDDiagReexposed[MCD_DIAG_MINE],
+        MCDDiagStopName(MCDDiagStopReason[MCD_DIAG_MINE]),
+        MCDDiagValue(MCD_DIAG_TABS,MCD_DIAG_READY),MCDDiagValue(MCD_DIAG_TABS,MCD_DIAG_CLICKABLE),
+        MCDDiagAttempts[MCD_DIAG_TABS]];
+}
+// V50 early weak registration from window/scene lifecycle. Before the app
+// is active this only records existing controller identities: it never
+// loads a view, installs a hook or changes anything visual. The first
+// active, modal-free selected root still has to pass every existing gate.
+static __weak UIWindow *MCDEarlyWindow;
+static __weak UITabBarController *MCDEarlyTabs;
+static __weak UIViewController *MCDEarlyHomeRoot,*MCDEarlyMineRoot;
+static __weak UIViewController *MCDEarlyHomeContainer,*MCDEarlyMineContainer;
+static void MCDColdCoverConsider(UIWindow *w,UITabBarController *tabs,UIViewController *home);
+static void MCDColdCoverDrop(NSInteger reason);
+static void MCDMineShieldBegin(UITableView *table,BOOL reload);
+static void MCDMineShieldDrop(NSInteger reason);
+static void MCDMineShieldReset(void);
+static void MCDObserveRootLayout(UIViewController *root);
+static void MCDObservationArm(void);
+static void MCDObservationStopPage(MCDDiagPage page,MCDObserveStop reason);
+static void MCDObservationMaybeStart(UIWindow *w,UIViewController *root);
+static UIViewController *MCDEarlyFirstRoot(UIViewController *entry){
+    return [entry isKindOfClass:UINavigationController.class]?
+        ((UINavigationController *)entry).viewControllers.firstObject:entry;
+}
+static void MCDEarlyRegisterWindow(UIWindow *w){
+    if(!NSThread.isMainThread||!w||w.windowLevel!=UIWindowLevelNormal)return;
+    UIViewController *root=w.rootViewController;
+    UITabBarController *tabs=nil;
+    if([root isKindOfClass:UITabBarController.class])tabs=(UITabBarController *)root;
+    else if([root isKindOfClass:UINavigationController.class]){
+        UIViewController *top=((UINavigationController *)root).topViewController;
+        if([top isKindOfClass:UITabBarController.class])tabs=(UITabBarController *)top;
+    }
+    NSUInteger n=tabs.viewControllers.count;
+    if(!tabs||(n!=4&&n!=5))return;
+    UIViewController *homeContainer=tabs.viewControllers.firstObject;
+    UIViewController *mineContainer=tabs.viewControllers.lastObject;
+    UIViewController *home=MCDEarlyFirstRoot(homeContainer);
+    UIViewController *mine=MCDEarlyFirstRoot(mineContainer);
+    if(!home||!mine||home==mine)return;
+    MCDEarlyWindow=w;MCDEarlyTabs=tabs;
+    MCDEarlyHomeContainer=homeContainer;MCDEarlyMineContainer=mineContainer;
+    MCDEarlyHomeRoot=home;MCDEarlyMineRoot=mine;
+    MCDColdCoverConsider(w,tabs,home);
+    // Once active, pre-install the identity-guarded root layout/appear
+    // hooks so the first retained layout is already observed. The hook
+    // forwards the original IMP and does no visual work for any controller
+    // that is not the retained selected root.
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){
+        MCDObserveRootLayout(home);MCDObserveRootLayout(mine);
+    }
+}
+static void MCDEarlyRegisterScenes(void){
+    if(!NSThread.isMainThread)return;
+    for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
+        if(![scene isKindOfClass:UIWindowScene.class])continue;
+        for(UIWindow *w in ((UIWindowScene *)scene).windows)MCDEarlyRegisterWindow(w);
+    }
+}
+static UITabBarController *MCDSafeEndpointRoot(UIWindow *w,UIViewController *top);
 static UITabBarController *MCDTabs(UIViewController *top) {
     if ([top isKindOfClass:UITabBarController.class]) return (UITabBarController *)top;
     return top.tabBarController;
@@ -812,6 +971,15 @@ static BOOL MCDVisualStillOwned(UIView *v){
     MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:v];
     return r&&r.cell&&r.table&&r.path&&MCDCell(v)==r.cell&&MCDTableForCell(r.cell)==r.table&&MCDInside(v,r.cell.contentView);
 }
+static BOOL MCDRepairOwnedPath(UIView *v,UITableViewCell *cell){
+    if(!v||!cell||v!=cell.contentView||!MCDVisualStillOwned(v))return NO;
+    MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:v];
+    if(r.cell!=cell)return NO;
+    NSIndexPath *path=[r.table indexPathForCell:cell];
+    if(path&&![path isEqual:r.path])return NO;
+    if(!v.hidden){v.hidden=YES;MCDLogRecord(@"owned_home_rehide",cell,path!=nil,0,0,NO);}
+    return YES;
+}
 static BOOL MCDVisualHide(UIView *v) {
     if(!v)return NO;
     if(MCDVisualBound(v))return YES;
@@ -886,7 +1054,7 @@ static void MCDApplyShortcuts(UIWindow *w,UIViewController *top) {
     if (!MCDShortcutsEnabled || MCDTabs(top).selectedIndex!=0) { MCDRestoreShortcuts(); return; }
     if (MCDShortcutsApplied) {
         if (MCDShortcutsCell.contentView==MCDShortcutsContent && MCDInside(MCDShortcutsCell,top.viewIfLoaded) &&
-            MCDShortcutShape(w,MCDShortcutsCell) && MCDVisualBound(MCDShortcutsContent)) return;
+            MCDShortcutShape(w,MCDShortcutsCell) && MCDRepairOwnedPath(MCDShortcutsContent,MCDShortcutsCell)) return;
         MCDRestoreShortcuts();
     }
     if(!MCDHomeState(w,top,NO))return;
@@ -895,28 +1063,140 @@ static void MCDApplyShortcuts(UIWindow *w,UIViewController *top) {
     if (budget && matches.count==1 && !((UITableViewCell *)matches[0]).contentView.hidden) {
         MCDShortcutsCell=matches[0]; MCDShortcutsContent=MCDShortcutsCell.contentView;
         MCDShortcutsApplied=MCDVisualHide(MCDShortcutsContent);
+        if(MCDShortcutsApplied)MCDLogRecord(@"shortcuts_hide",MCDShortcutsCell,0,0,0,NO);
     }
+}
+static NSHashTable<UIView *> *MCDEarlyHome;
+static BOOL MCDHomeEarlyBusy;
+static BOOL MCDHomeObservationActive=NO,MCDMineObservationActive=NO;
+static BOOL MCDRootLayoutBusy=NO;
+static void MCDReleaseEarlyHome(void){
+    NSHashTable *old=MCDEarlyHome;MCDEarlyHome=nil;
+    for(UIView *v in old.allObjects)
+        if(v.hidden&&![MCDHiddenRecords objectForKey:v])v.hidden=NO;
 }
 static void MCDRestoreHomeTableObservation(void);
 static void MCDRestoreHome(void) {
     MCDRestoreHomeTableObservation();MCDRestoreShortcuts();
     // Restore only our own changed cell content objects, not unrelated cells.
-    if (MCDMarketingApplied) MCDVisualRestore(MCDMarketingContent);
+    if (MCDMarketingApplied){MCDLogRecord(@"marketing_restore_root",MCDMarketingCell,MCDMarketingContent.hidden,0,0,NO);MCDVisualRestore(MCDMarketingContent);}
     if (MCDYellowApplied) MCDVisualRestore(MCDYellowContent);
     MCDMarketingApplied=NO; MCDYellowApplied=NO;
     MCDMarketingCell=nil; MCDYellowCell=nil; MCDMarketingContent=nil; MCDYellowContent=nil;
     MCDPartyCard=nil; MCDCorpCard=nil; MCDCardParent=nil;
 }
+// V54 role proof: the real-device trace identified this dedicated app cell
+// (MCDLab51Cell_MCDHomeCalendarAndStoreCell was V51's wrapper). No KVO or
+// UIKit class is modified. Label absence while the app populates the exact
+// known role is not a reason to show it. Other cells retain the old checks.
+static Class MCDExactAppClass(NSString *name,Class base){
+    Class cls=NSClassFromString(name);
+    if(!cls||cls==base||![cls isSubclassOfClass:base])return Nil;
+    const char *image=class_getImageName(cls);
+    NSString *prefix=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
+    return image&&[[NSString stringWithUTF8String:image] hasPrefix:prefix]?cls:Nil;
+}
+static BOOL MCDExactHomeRole(UIWindow *w,UIViewController *home,UITableViewCell *cell){
+    if(!w||!home||!cell||!MCDMarketingEnabled||MCDMenuPending||MCDSettings.presentingViewController||
+       object_getClass(home)!=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class)||
+       object_getClass(cell)!=MCDExactAppClass(@"MCDHomeCalendarAndStoreCell",UITableViewCell.class)||
+       MCDTop(w.rootViewController)!=home||MCDTabs(home).selectedIndex!=0||
+       !MCDSafeEndpointRoot(w,home)||!MCDInside(cell,home.viewIfLoaded)||cell.window!=w)return NO;
+    UITableView *table=MCDTableForCell(cell);
+    Class tableClass=MCDExactAppClass(@"MCDHomeTableView",UITableView.class);
+    if(!tableClass||![table isKindOfClass:tableClass]||!table.dataSource||!table.delegate){
+        MCDLogRecord(@"marketing_role_reject",cell,1,table.dataSource!=nil,table.delegate!=nil,YES);return NO;
+    }
+    if(!MCDInside(cell.contentView,cell))return NO;
+    if(![table indexPathForCell:cell]){
+        // Native reload temporarily removes the index path from the same
+        // already matched cell. Only keep a record we still physically own.
+        if(cell!=MCDMarketingCell||cell.contentView!=MCDMarketingContent||
+           !MCDVisualStillOwned(cell.contentView)){
+            MCDLogRecord(@"marketing_role_reject",cell,2,cell.contentView.hidden,0,YES);return NO;
+        }
+    }
+    CGRect rect=MCDRect(cell,w);
+    BOOL geometry=MCDNearRect(rect,rect,0,0,440,160);
+    if(!geometry)MCDLogRecord(@"marketing_role_reject",cell,3,(NSInteger)llround(rect.size.width),(NSInteger)llround(rect.size.height),YES);
+    return geometry;
+}
+static void MCDFindKnownMarketing(UIView *v,UIWindow *w,UIViewController *home,NSMutableArray *found,NSUInteger depth,NSUInteger *budget){
+    if(!v||!*budget||depth>24||found.count>1)return;
+    --*budget;
+    if([v isKindOfClass:UITableViewCell.class]){
+        if(MCDExactHomeRole(w,home,(UITableViewCell *)v))[found addObject:v];
+        return;
+    }
+    for(UIView *child in v.subviews)MCDFindKnownMarketing(child,w,home,found,depth+1,budget);
+}
+static BOOL MCDLockKnownMarketing(UIWindow *w,UIViewController *home,UITableViewCell *cell){
+    if(!MCDExactHomeRole(w,home,cell))return NO;
+    if(MCDMarketingCell!=cell){
+        if(MCDMarketingApplied&&MCDExactHomeRole(w,home,MCDMarketingCell)&&MCDVisualBound(MCDMarketingContent))return NO;
+        if(MCDMarketingApplied)MCDVisualRestore(MCDMarketingContent);
+        if(MCDYellowApplied)MCDVisualRestore(MCDYellowContent);
+        MCDMarketingApplied=NO;MCDYellowApplied=NO;MCDYellowCell=nil;MCDYellowContent=nil;
+        MCDMarketingCell=cell;MCDMarketingContent=cell.contentView;
+        MCDPartyCard=nil;MCDCorpCard=nil;MCDCardParent=nil;
+    }
+    UIView *content=cell.contentView;
+    if(content!=MCDMarketingContent)return NO;
+    BOOL exposed=!content.hidden,owned=MCDVisualStillOwned(content);
+    if(MCDVisualBound(content)){MCDMarketingApplied=YES;return YES;}
+    if(content.hidden&&!owned)return NO; // Native hidden, never take ownership.
+    UITableView *table=MCDTableForCell(cell);
+    NSIndexPath *path=[table indexPathForCell:cell];
+    if(!path&&owned&&cell==MCDMarketingCell){
+        if(!content.hidden)content.hidden=YES;
+        MCDMarketingApplied=YES;
+        MCDLogRecord(@"marketing_hold_no_path",cell,content.hidden,0,0,YES);
+        return YES;
+    }
+    if(!MCDVisualHideAtPath(content,cell,table,path))return NO;
+    MCDMarketingApplied=YES;
+    MCDLogRecord(@"marketing_role_hide",cell,path.section,path.row,exposed?1:0,NO);
+    MCDColdMark(&MCDColdMarketing);MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_HIDDEN);
+    return YES;
+}
 static void MCDApplyHome(UIWindow *w,UIViewController *top) {
     if (!MCDMarketingEnabled && !MCDYellowEnabled && !MCDMarketingApplied && !MCDYellowApplied) return;
     BOOL home=MCDTabs(top).selectedIndex==0;
     if (!home) { MCDRestoreHome(); return; }
-    if(MCDMarketingApplied && !MCDVisualBound(MCDMarketingContent)) { MCDVisualRestore(MCDMarketingContent); MCDMarketingApplied=NO; }
-    if(MCDYellowApplied && !MCDVisualBound(MCDYellowContent)) { MCDVisualRestore(MCDYellowContent); MCDYellowApplied=NO; }
+    BOOL exactRole=MCDLockKnownMarketing(w,top,MCDMarketingCell);
+    if(!exactRole&&MCDMarketingEnabled){
+        NSMutableArray *known=[NSMutableArray array];NSUInteger budget=3000;
+        MCDFindKnownMarketing(top.viewIfLoaded,w,top,known,0,&budget);
+        if(budget&&known.count==1)exactRole=MCDLockKnownMarketing(w,top,known.firstObject);
+    }
+    if(MCDMarketingApplied && !exactRole && !MCDVisualBound(MCDMarketingContent)) {
+        MCDLogRecord(@"marketing_restore_stale",MCDMarketingCell,MCDVisualStillOwned(MCDMarketingContent),MCDMarketingContent.hidden,0,NO);
+        MCDVisualRestore(MCDMarketingContent); MCDMarketingApplied=NO;
+    }
+    if(MCDYellowApplied && !(MCDYellowShape(w,MCDYellowCell,MCDMarketingCell)&&MCDRepairOwnedPath(MCDYellowContent,MCDYellowCell))) { MCDVisualRestore(MCDYellowContent); MCDYellowApplied=NO; }
     BOOL anchor=MCDMarketingCell && MCDInside(MCDMarketingCell,top.viewIfLoaded) &&
         MCDMarketingCell.contentView==MCDMarketingContent &&
         MCDMarketingShape(w,MCDMarketingCell,MCDCardParent,MCDPartyCard,MCDCorpCard);
-    if (!anchor) {
+    if(!anchor&&exactRole){
+        // The known marketing content may already be concealed, so inspect
+        // only its local label/card structure without requiring visibility.
+        for(UIView *right in MCDMarketingCell.contentView.subviews){
+            UIView *party=nil,*corp=nil;NSUInteger parties=0,corps=0;
+            for(UIView *card in right.subviews){
+                if(MCDCardStillMatches(card,right,YES)){party=card;++parties;}
+                if(MCDCardStillMatches(card,right,NO)){corp=card;++corps;}
+            }
+            if(parties==1&&corps==1&&party!=corp&&MCDMarketingShape(w,MCDMarketingCell,right,party,corp)){
+                MCDPartyCard=party;MCDCorpCard=corp;MCDCardParent=right;anchor=YES;
+                MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_SHAPE);break;
+            }
+        }
+        // Keep the verified dedicated role hidden even while its text is
+        // loading. Do not hide a yellow neighbor until full shape is known.
+        if(!anchor)MCDLogRecord(@"marketing_role_wait_labels",MCDMarketingCell,MCDMarketingContent.hidden,0,0,YES);
+    }
+    if (!anchor&&!exactRole) {
+        MCDLogRecord(@"marketing_anchor_lost",MCDMarketingCell,MCDMarketingApplied,MCDMarketingContent.hidden,0,YES);
         // Restore only the two marketing/restaurant cells on anchor changes.
         if (MCDMarketingApplied) MCDVisualRestore(MCDMarketingContent);
         if (MCDYellowApplied) MCDVisualRestore(MCDYellowContent);
@@ -935,10 +1215,16 @@ static void MCDApplyHome(UIWindow *w,UIViewController *top) {
             }
         }
     }
-    if (!MCDMarketingCell) { MCDLastFinding=@"等待首页整块营销区域匹配"; return; }
+    if (!MCDMarketingCell) { MCDLogRecord(@"marketing_no_match",top,0,0,0,YES);MCDLastFinding=@"等待首页整块营销区域匹配"; return; }
     if (!MCDMarketingEnabled && MCDMarketingApplied) { MCDVisualRestore(MCDMarketingContent); MCDMarketingApplied=NO; }
     if (MCDMarketingEnabled && !MCDMarketingApplied && !MCDMarketingContent.hidden) {
         MCDMarketingApplied=MCDVisualHide(MCDMarketingContent);
+        if(MCDMarketingApplied){
+            MCDLogRecord(@"marketing_hide",MCDMarketingContent,0,0,0,NO);
+            MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_SHAPE);
+            MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_HIDDEN);
+            MCDColdMark(&MCDColdMarketing);
+        }
     }
     if (MCDYellowApplied && !MCDYellowShape(w,MCDYellowCell,MCDMarketingCell)) {
         MCDVisualRestore(MCDYellowContent);
@@ -954,6 +1240,7 @@ static void MCDApplyHome(UIWindow *w,UIViewController *top) {
         if (matches.count==1 && !matches[0].contentView.hidden) {
             MCDYellowCell=matches[0]; MCDYellowContent=MCDYellowCell.contentView;
             MCDYellowApplied=MCDVisualHide(MCDYellowContent);
+            if(MCDYellowApplied)MCDLogRecord(@"yellow_hide",MCDYellowCell,exactRole,anchor,0,NO);
         }
     }
     MCDLastFinding=[NSString stringWithFormat:@"整块营销区：%@；黄色点餐条：%@",
@@ -969,7 +1256,7 @@ static NSArray<NSString *> *MCDMyLabels(void) {
 static NSMutableIndexSet *MCDMyEnabled;
 static NSMapTable<UIView *,NSNumber *> *MCDMyHidden;
 static void MCDStopMyCollapse(void);
-static void MCDRestoreBadgePreview(void);
+static void WideRestore(void);
 static void MCDRestoreMyPair(void);
 static UIView *MCDMyBottomFill;
 static __weak UITableView *MCDMyBottomFillTable;
@@ -1012,8 +1299,10 @@ static void MCDApplyMyBottomFill(UITableView *table){
     }
     MCDRefreshMyBottomFillGeometry(table);
 }
+static void MCDRestoreMineTableObservation(void);
 static void MCDRestoreMy(void) {
-    MCDStopMyCollapse(); MCDRestoreBadgePreview(); MCDRestoreMyPair();MCDRestoreMyBottomFill();
+    MCDStopMyCollapse(); WideRestore(); MCDRestoreMyPair();MCDRestoreMyBottomFill();
+    MCDRestoreMineTableObservation();
     for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) MCDVisualRestore(v);
     [MCDMyHidden removeAllObjects];
 }
@@ -1071,6 +1360,7 @@ static void MCDMyAdd(NSMutableDictionary<NSNumber *,UIView *> *targets,NSMutable
     if (targets[key] && targets[key]!=v) { [ambiguous addObject:key]; [targets removeObjectForKey:key]; }
     else if (![ambiguous containsObject:key]) targets[key]=v;
 }
+static BOOL MCDMineVisualContext(UIWindow *w,UITableView *table);
 static void MCDMyCards(UIWindow *w,UITableViewCell *cell,NSMutableDictionary<NSNumber *,UIView *> *targets,NSMutableSet<NSNumber *> *ambiguous) {
     CGRect row=MCDRect(cell,w);
     if (MCDNearRect(row,row,0,0,440,72)) {
@@ -1109,7 +1399,22 @@ static void MCDMyCards(UIWindow *w,UITableViewCell *cell,NSMutableDictionary<NSN
             }
             if(label && backgrounds==1 && icons==1) { if(cards[k])return; cards[k]=card; }
         }
-        if(cards[0]&&cards[1]&&cards[2]) for(NSUInteger i=0;i<3;i++) MCDMyAdd(targets,ambiguous,i,cards[i]);
+        if(cards[0]&&cards[1]&&cards[2]&&MCDMineVisualContext(w,MCDTableForCell(cell))) {
+            // Only the exact badge label/icon/background/tap shape reaches
+            // kind 0; a lottery placeholder can never stand in for it.
+            MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_SHAPE);
+            for(NSUInteger i=0;i<3;i++) MCDMyAdd(targets,ambiguous,i,cards[i]);
+        }else{
+            // V49: the first card may be the real native lottery placeholder.
+            // Only independently proven right cards in a real attached Mine row.
+            UIViewController *top=MCDTop(w.rootViewController);
+            UITabBarController *tabs=MCDSafeEndpointRoot(w,top);
+            UITableView *table=MCDTableForCell(cell);
+            if(tabs&&tabs.selectedIndex==tabs.viewControllers.count-1&&table&&table.window==w&&
+               MCDInside(table,top.viewIfLoaded)&&MCDInside(cell,table)){
+                for(NSUInteger i=1;i<3;i++)if(cards[i])MCDMyAdd(targets,ambiguous,i,cards[i]);
+            }
+        }
     }
 }
 static NSString *MCDMyLayoutFinding=@"列表收起等待匹配";
@@ -1216,39 +1521,337 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
 static MCDLab14MyDelegate *MCDMyDelegate;
 static BOOL MCDUpdatingHeights=NO;
 static NSUInteger MCDDirtyEvents=0,MCDDirtyPasses=0,MCDReloadEvents=0;
+static BOOL MCDGuardVisualPass(UIViewController *root,UITableView *table);
+static void MCDGuardStop(void);
+static void MCDGuardBegin(UIWindow *w,UITabBarController *tabs,NSUInteger to);
+static void MCDGuardSelected(UITabBarController *tabs);
 #include "MCDMyCompact.inc"
-#include "MCDBadge.inc"
 #include "MCDMyPair.inc"
+// V29: native card and native recognizer only. No new action or overlay.
+static __weak UITableViewCell *WideCell;
+static NSIndexPath *WidePath;
+static NSArray<UIView *> *WideCards,*WideChildren;
+// Proven native artwork from the very same successful geometry scan.
+static __weak UIImageView *WideNativeBackground;
+static NSArray<NSDictionary *> *WideEdits;
+static CFTimeInterval WideRetry;
+static NSString *WideStatus=@"等待原生三卡行";
+static BOOL WideWanted(void){
+    return ![MCDMyEnabled containsIndex:0]&&[MCDMyEnabled containsIndex:1]&&[MCDMyEnabled containsIndex:2];
+}
+#include "MCDWideStyle.inc"
+static void WideRestore(void){
+    if(WideCards)MCDLogRecord(@"mine_badge_restore",WideCell,0,0,0,NO);
+    WideUndress();
+    NSArray *edits=WideEdits;
+    WideEdits=nil;WideCards=nil;WideChildren=nil;WideNativeBackground=nil;WidePath=nil;WideCell=nil;
+    for(NSDictionary *e in edits.reverseObjectEnumerator){
+        UIView *v=e[@"v"];
+        if(CGAffineTransformEqualToTransform(v.transform,[e[@"t"] CGAffineTransformValue]))
+            v.transform=CGAffineTransformIdentity;
+        if(v.superview==e[@"p"]&&MCDPairRectEqual(v.bounds,[e[@"b"] CGRectValue])&&
+           MCDPairPointEqual(v.center,[e[@"new"] CGPointValue]))v.center=[e[@"old"] CGPointValue];
+    }
+}
+static BOOL WideSame(UITableView *t,UITableViewCell *cell,NSIndexPath *path){
+    if(!WideWanted()||!cell||cell!=WideCell||![path isEqual:WidePath]||MCDTableForCell(cell)!=t||
+       ![WideCards[0].subviews isEqualToArray:WideChildren])return NO;
+    for(NSUInteger k=0;k<3;k++){
+        UIView *v=WideCards[k];
+        if(v.superview!=cell.contentView||!MCDHasTap(v)||!MCDPairHasName(v,k)||v.hidden!=(k!=0))return NO;
+        if(k){
+            MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:v];
+            if(r.table!=t||r.cell!=cell||![r.path isEqual:path]||!MCDVisualStillOwned(v))return NO;
+        }
+    }
+    for(NSDictionary *e in WideEdits){
+        UIView *v=e[@"v"];
+        if(v.superview!=e[@"p"]||!MCDPairAnchor(v)||!MCDPairRectEqual(v.bounds,[e[@"b"] CGRectValue])||
+           !MCDPairPointEqual(v.center,[e[@"new"] CGPointValue])||
+           !CGAffineTransformEqualToTransform(v.transform,[e[@"t"] CGAffineTransformValue]))return NO;
+    }
+    return YES;
+}
+// V40: restore owned visual geometry when the same native cell is
+// temporarily reset by its layout. Never match a new/reused card by index.
+static BOOL WideRepairBusy;
+static BOOL WideRepairExact(UITableView *t,UITableViewCell *cell,NSIndexPath *path){
+    if(WideRepairBusy||!WideWanted()||WideCards.count!=3||!WideEdits.count||!cell||cell!=WideCell||
+       !path||![path isEqual:WidePath]||MCDTableForCell(cell)!=t||
+       ![WideCards[0].subviews isEqualToArray:WideChildren])return NO;
+    for(NSUInteger k=0;k<3;k++){
+        UIView *v=WideCards[k];
+        if(v.superview!=cell.contentView||!MCDHasTap(v)||!MCDPairHasName(v,k)||(k==0&&v.hidden))return NO;
+        if(k){
+            MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:v];
+            if(r.table!=t||r.cell!=cell||![r.path isEqual:path]||!MCDVisualStillOwned(v)||
+               ![[MCDMyHidden objectForKey:v] isEqual:@(k)])return NO;
+        }
+    }
+    for(NSDictionary *e in WideEdits){
+        UIView *v=e[@"v"];CGAffineTransform tr=[e[@"t"] CGAffineTransformValue];
+        if(v.superview!=e[@"p"]||!MCDPairAnchor(v)||!MCDPairRectEqual(v.bounds,[e[@"b"] CGRectValue])||
+           (!MCDPairPointEqual(v.center,[e[@"new"] CGPointValue])&&!MCDPairPointEqual(v.center,[e[@"old"] CGPointValue]))||
+           (!CGAffineTransformEqualToTransform(v.transform,tr)&&!CGAffineTransformIsIdentity(v.transform)))return NO;
+    }
+    WideRepairBusy=YES;
+    @try{
+        [UIView performWithoutAnimation:^{
+            for(NSUInteger k=1;k<3;k++)if(!WideCards[k].hidden)WideCards[k].hidden=YES;
+            for(NSDictionary *e in WideEdits){
+                UIView *v=e[@"v"];CGAffineTransform tr=[e[@"t"] CGAffineTransformValue];
+                if(!CGAffineTransformEqualToTransform(v.transform,tr))v.transform=tr;
+                CGPoint c=[e[@"new"] CGPointValue];if(!MCDPairPointEqual(v.center,c))v.center=c;
+            }
+        }];
+    }@finally{WideRepairBusy=NO;}
+    return WideSame(t,cell,path);
+}
+// V30: local shape-only diagnostics, never user content or account data.
+static NSString *WidePart(UIView *v){
+    if(!v)return @"无";
+    NSString *kind=[v isKindOfClass:UIImageView.class]?@"图":
+        [v isKindOfClass:UILabel.class]?@"字":
+        [v isKindOfClass:UIControl.class]?@"控":
+        [v isMemberOfClass:UIView.class]?@"层":@"其他";
+    return [NSString stringWithFormat:@"%@%.0fx%.0f i%d g%lu n%lu",kind,v.bounds.size.width,v.bounds.size.height,
+            (int)v.userInteractionEnabled,(unsigned long)v.gestureRecognizers.count,(unsigned long)v.subviews.count];
+}
+static void WideReject(NSString *why,UIView *v){
+    // All callers use fixed reason prefixes (H1/C2/etc), not app text.
+    if(why.length>=2)MCDLogRecord(@"mine_badge_reject",v,[why characterAtIndex:0],[why characterAtIndex:1]-'0',0,YES);
+    WideStatus=v?[NSString stringWithFormat:@"%@ %@",why,WidePart(v)]:why;
+}
+static BOOL WideClearSpan(UIView *parent,UIView *a,UIView *b,UIView *c,CGRect span){
+    if(!parent||a.superview!=parent||b.superview!=parent||c.superview!=parent){
+        WideReject(@"G3 三卡父行改变",nil);return NO;
+    }
+    NSArray<UIView *> *views=parent.subviews;
+    BOOL valid=YES;
+    NSMutableString *report=[NSMutableString string];
+    CGFloat eps=1.0/MAX(1.0,parent.window.screen.scale);
+    CGRect row=parent.bounds;
+    CGRect cover=CGRectUnion(span,CGRectUnion([b convertRect:b.bounds toView:parent],
+                                             [c convertRect:c.bounds toView:parent]));
+    SEL inputs[]={@selector(hitTest:withEvent:),@selector(pointInside:withEvent:),
+        @selector(touchesBegan:withEvent:),@selector(touchesMoved:withEvent:),
+        @selector(touchesEnded:withEvent:),@selector(touchesCancelled:withEvent:)};
+    for(UIView *v in views){
+        if(v==a||v==b||v==c||v.hidden||v.alpha<=.01)continue;
+        CGRect f=[v convertRect:v.bounds toView:parent];
+        if(!CGRectIntersectsRect(cover,f))continue;
+        // UIKit hit testing belongs to views. Drawing-only CALayers stay untouched.
+        BOOL input=[v isKindOfClass:UIControl.class]||[v isKindOfClass:UIScrollView.class]||
+            [v isKindOfClass:UILabel.class]||v.isAccessibilityElement||v.isFirstResponder||
+            v.gestureRecognizers.count||v.interactions.count||v.subviews.count;
+        BOOL custom=NO;
+        for(NSUInteger i=0;v.userInteractionEnabled&&i<sizeof(inputs)/sizeof(inputs[0]);i++){
+            if(class_getMethodImplementation(object_getClass(v),inputs[i])!=
+               class_getMethodImplementation(UIView.class,inputs[i])){custom=YES;break;}
+        }
+        BOOL transform=!CATransform3DIsIdentity(parent.layer.sublayerTransform)||
+                       !CATransform3DIsIdentity(v.layer.transform);
+        BOOL geometry=fabs(row.size.width-440)<1&&fabs(row.size.height-195)<1&&
+            fabs(f.size.width-row.size.width)<1&&fabs(f.size.width-440)<1&&
+            v.superview==parent&&fabs(CGRectGetMinX(f)-CGRectGetMinX(row))<=eps&&
+            fabs(CGRectGetMaxX(f)-CGRectGetMaxX(row))<=eps&&
+            CGRectContainsRect(CGRectInset(row,-eps,-eps),cover)&&
+            CGRectContainsRect(CGRectInset(f,-eps,-eps),cover);
+        NSUInteger back=[views indexOfObjectIdenticalTo:v];
+        BOOL behind=YES,zOK=YES;
+        for(UIView *card in @[a,b,c]){
+            NSUInteger front=[views indexOfObjectIdenticalTo:card];
+            if(front==NSNotFound||back>=front)behind=NO;
+            if(!(v.layer.zPosition<=card.layer.zPosition))zOK=NO;
+        }
+        BOOL pass=behind&&zOK&&geometry&&!transform&&!input&&!custom;
+        if(!pass)valid=NO;
+        [report appendFormat:@" #%lu %.1f,%.1f %.1fx%.1f %@%@%@%@%@%@%@",
+            (unsigned long)back,f.origin.x,f.origin.y,f.size.width,f.size.height,
+            behind?@"后":@"前F",zOK?@"":@"高Z",geometry?@"":@"范围R",
+            transform?@"变换T":@"",input?@"交互I":@"",custom?@"触摸C":@"",pass?@"✓":@""];
+    }
+    if(!valid)WideReject([NSString stringWithFormat:@"G3 需y%.1f–%.1f%@",
+        CGRectGetMinY(cover),CGRectGetMaxY(cover),report],nil);
+    return valid;
+}
+static BOOL WideHits(UIWindow *w){
+    UIView *card=WideCards.firstObject;
+    if(!w||!MCDLive(card,w)){WideReject(@"H1 卡片不可见",card);return NO;}
+    CGRect f=MCDRect(card,w),row=MCDRect(WideCell,w);
+    if(!MCDNearRect(f,row,18,44,405,147)){WideReject(@"H2 整行几何未匹配",card);return NO;}
+    if(!CGRectContainsRect(w.bounds,f)){WideReject(@"H3 卡片离屏",card);return NO;}
+    UIView *parent=WideCell.contentView;
+    if(!WideClearSpan(parent,card,WideCards[1],WideCards[2],[card convertRect:card.bounds toView:parent]))return NO;
+    for(int i=0;i<5;i++){
+        CGPoint p=CGPointMake(f.origin.x+f.size.width*(.1+.2*i),CGRectGetMidY(f));
+        if(!CGRectContainsPoint(card.bounds,[card convertPoint:p fromView:w])){WideReject(@"H4 原生坐标未命中",card);return NO;}
+        if(!MCDInside([w hitTest:p withEvent:nil],card)){WideReject(@"H5 窗口命中未通过",card);return NO;}
+    }
+    return YES;
+}
+static void WideApply(UIWindow *w,UITableView *t,NSDictionary<NSNumber *,UIView *> *targets){
+    if(!WideWanted()){WideRestore();WideStatus=@"保留各卡原始布局";return;}
+    UIView *a=targets[@0],*b=targets[@1],*c=targets[@2];
+    if(WideCards){
+        if(a==WideCards[0]&&b==WideCards[1]&&c==WideCards[2]){WideDress(a,YES);return;}
+        MCDLogRecord(@"badge_restore_replaced",WideCell,a==WideCards[0],b==WideCards[1],c==WideCards[2],NO);
+        WideRestore();
+        // New fully verified cards can be installed on this same stable pass.
+    }
+    if(CACurrentMediaTime()<WideRetry)return;
+    if(!MCDCanRelayout(t)){if([WideStatus isEqualToString:@"等待原生三卡行"])WideReject(@"T0 表格忙，等待",nil);return;}
+    if(!a||!b||!c){WideReject([NSString stringWithFormat:@"T1 三卡匹配 %d%d%d",a!=nil,b!=nil,c!=nil],nil);return;}
+    if(a.hidden||!MCDHasTap(a)){WideReject(@"T2 徽章隐藏或无原生单击",a);return;}
+    if(!MCDVisualBound(b)||!MCDVisualBound(c)){WideReject(@"T3 奖品/钱包隐藏绑定失效",!MCDVisualBound(b)?b:c);return;}
+    if(!MCDPairIdentity(a)||!MCDPairIdentity(b)||!MCDPairIdentity(c)){WideReject(@"G1 卡片已有未知变换",!MCDPairIdentity(a)?a:!MCDPairIdentity(b)?b:c);return;}
+    UITableViewCell *cell=MCDCell(a);
+    if(!cell||MCDTableForCell(cell)!=t||a.superview!=cell.contentView||b.superview!=a.superview||c.superview!=a.superview){WideReject(@"T4 三卡父级不匹配",a);return;}
+    if(a.subviews.count>12){WideReject(@"C0 子层过多",a);return;}
+    NSIndexPath *path=[t indexPathForCell:cell];if(!path){WideReject(@"T5 行绑定失效",a);return;}
+    CGRect span=CGRectUnion(a.frame,c.frame);
+    CGFloat scale=span.size.width/a.bounds.size.width;
+    if(!isfinite(scale)||scale<3||scale>3.35||!CGRectContainsRect(cell.contentView.bounds,span)){WideReject(@"G2 原生三卡跨度异常",a);return;}
+    if(!WideClearSpan(cell.contentView,a,b,c,span))return;
+    NSMutableArray *edits=[NSMutableArray array];NSUInteger bg=0,icon=0,title=0;
+    UIImageView *nativeBackground=nil;
+    NSArray *children=[a.subviews copy];
+    for(UIView *v in [@[a] arrayByAddingObjectsFromArray:children]){
+        if(!MCDPairIdentity(v)){WideReject(@"C1 子层未知变换",v);return;}
+        CGPoint p=v.center;
+        if(v==a)p.x=CGRectGetMidX(span);
+        else{
+            if(v.gestureRecognizers.count||[v isKindOfClass:UIControl.class]||(v.userInteractionEnabled&&v.subviews.count)){
+                WideReject(@"C2 独立交互层",v);return;
+            }
+            if([v isKindOfClass:UIImageView.class]){
+                CGRect q=MCDRect(v,w);
+                if(fabs(q.size.width-128)<5&&fabs(q.size.height-147)<5){
+                    if(!MCDNearRect(q,MCDRect(cell,w),18,44,128,147)){WideReject(@"C3 背景偏移",v);return;}
+                    nativeBackground=(UIImageView *)v;bg++;continue;
+                }
+                if(fabs(q.size.width-76)<5&&fabs(q.size.height-76)<5)icon++;
+                else if(v.bounds.size.width>24||v.bounds.size.height>24){WideReject(@"C4 未识别图层",v);return;}
+            }else if([v isKindOfClass:UILabel.class]){
+                if([MCDTitle(v) isEqualToString:MCDMyLabels()[0]])title++;
+            }else{WideReject(@"C5 未识别子层",v);return;}
+            CGFloat mid=CGRectGetMidX(a.bounds);
+            p.x=mid+(p.x-mid)/scale;
+        }
+        CGAffineTransform tr=CGAffineTransformMakeScale(v==a?scale:1/scale,1);
+        [edits addObject:@{@"v":v,@"p":v.superview,@"b":[NSValue valueWithCGRect:v.bounds],
+            @"old":[NSValue valueWithCGPoint:v.center],@"new":[NSValue valueWithCGPoint:p],
+            @"t":[NSValue valueWithCGAffineTransform:tr]}];
+    }
+    if(bg!=1||icon!=1||title!=1){WideReject([NSString stringWithFormat:@"C6 图文计数 %lu/%lu/%lu",(unsigned long)bg,(unsigned long)icon,(unsigned long)title],nil);return;}
+    WideCards=@[a,b,c];WideCell=cell;WidePath=path;WideChildren=children;WideEdits=edits;WideNativeBackground=nativeBackground;
+    [UIView performWithoutAnimation:^{
+        for(NSDictionary *e in edits){
+            UIView *v=e[@"v"];v.transform=[e[@"t"] CGAffineTransformValue];v.center=[e[@"new"] CGPointValue];
+        }
+        BOOL same=WideSame(t,cell,path);
+        if(!same)WideReject(@"R1 应用后原生结构变化",nil);
+        if(!same||!WideHits(w)){
+            WideRestore();WideRetry=CACurrentMediaTime()+(MCDMineObservationActive?0.12:1.5);
+        }else{WideStatus=@"原生徽章卡五点命中通过";WideDress(a,YES);MCDLogRecord(@"mine_badge_applied",cell,0,0,0,NO);}
+    }];
+}
 static void MCDSavePreferences(void);
 static UITabBarController *MCDEntryContext(UIWindow *w,UIViewController *top);
 #include "MCDSkin.inc"
 static BOOL MCDMyVisualEligible(UITableView *table,NSUInteger kind,UIView *v) {
     if(![MCDMyEnabled containsIndex:kind])return NO;
     if(kind<5)return YES;
+    UITableViewCell *cell=MCDCell(v);
+    if(kind==17&&cell&&v==cell.contentView&&MCDTableForCell(cell)==table&&MCDMineVisualContext(table.window,table)){
+        // Full native coupon proof is sufficient for a visual-only hide
+        // while its actual 140-point row is still waiting to collapse.
+        if(MCDMyCouponShape(table.window,cell))return YES;
+        MCDLab13HiddenRecord *record=[MCDHiddenRecords objectForKey:v];
+        if(record.cell==cell&&record.table==table&&[[MCDMyHidden objectForKey:v] isEqual:@17]&&
+           MCDVisualStillOwned(v)&&MCDMyRawMatches(cell,17))return YES;
+    }
     if(!MCDMyDelegate||![MCDMyDelegate validForCallbacks:table])return NO;
-    UITableViewCell *cell=MCDCell(v);NSIndexPath *path=cell?[table indexPathForCell:cell]:nil;
+    NSIndexPath *path=cell?[table indexPathForCell:cell]:nil;
     return path&&[MCDMyDelegate.hiddenPaths containsObject:path]&&
         [MCDMyDelegate.mapping[path] unsignedIntegerValue]==kind&&
         MCDMyRawMatches(cell,kind)&&CGRectGetHeight(cell.bounds)<=2.0;
 }
+static __weak UIViewController *MCDRetainedMineRoot;
+static __weak UIViewController *MCDRetainedHomeRoot,*MCDRetainedHomeContainer,*MCDRetainedMineContainer;
+// Recheck the original wide pair even when its text and path have not
+// changed. Only repair the plugin-owned hidden bit here. The ordinary
+// external pass still owns all expansion and five-point hit validation.
+static BOOL MCDPairReviewVisual(UITableView *table,UITableViewCell *cell,NSIndexPath *path){
+    UIView *other=MCDPairHidden,*kept=MCDPairExpanded;
+    if(!other||!kept||!cell||cell!=MCDPairCell||!table||!path)return NO;
+    NSUInteger k=MCDPairExpandedKind==3?4:3;
+    MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:other];
+    BOOL exact=r&&r.cell==cell&&r.table==table&&[r.path isEqual:path]&&[MCDPairPath isEqual:path]&&
+        [MCDMyEnabled containsIndex:k]&&![MCDMyEnabled containsIndex:MCDPairExpandedKind]&&
+        [[MCDMyHidden objectForKey:other] isEqual:@(k)]&&MCDVisualStillOwned(other)&&
+        kept.superview==MCDPairParent&&other.superview==MCDPairParent&&MCDCell(kept)==cell&&
+        MCDPairHasName(kept,MCDPairExpandedKind)&&MCDPairHasName(other,k)&&MCDHasTap(kept)&&MCDHasTap(other);
+    BOOL intact=exact&&MCDPairChangedViews.count>0&&(!MCDPairDivider||MCDPairDivider.hidden);
+    for(NSUInteger i=0;intact&&i<MCDPairChangedViews.count;i++){
+        UIView *v=MCDPairChangedViews[i];
+        intact=v.superview==(i==0?MCDPairParent:kept)&&MCDPairRectEqual(v.bounds,[MCDPairBounds[i] CGRectValue])&&
+            CGAffineTransformEqualToTransform(v.transform,[MCDPairTransforms[i] CGAffineTransformValue])&&
+            MCDPairPointEqual(v.center,[MCDPairNewCenters[i] CGPointValue]);
+    }
+    MCDPairVisual action=mcd_pair_visual(exact,other.hidden,intact);
+    if(action==MCD_PAIR_RECHECK)return NO;
+    if(action==MCD_PAIR_REHIDE)other.hidden=YES;
+    if(action!=MCD_PAIR_KEEP)MCDMarkEndpointDirty(MCDRetainedMineRoot);
+    return YES;
+}
+// V50 unified Mine visual-mutation context. READY presenter, or a plain
+// tab transition on the explicitly retained selected Mine root, may hide
+// exact-shape cards. Modal, keyboard, background, sensitive page and
+// assistive modes never may. Height callbacks keep their read-only
+// snapshot exception and do not use this gate.
+static BOOL MCDMineVisualContext(UIWindow *w,UITableView *table){
+    UIViewController *mine=MCDRetainedMineRoot;
+    if(!w||!table||!mine||MCDArmed||MCDKeyboard||table.window!=w||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()||
+       MCDSensitiveController(mine)||!MCDInside(table,mine.viewIfLoaded))return NO;
+    if(!MCDSafeEndpointRoot(w,mine))return NO;
+    MCDPresenterReason reason=MCD_PRESENTER_READY;
+    UIViewController *top=MCDDiagnosticPresenterWithReason(w,&reason);
+    if(top==mine)return YES;
+    return mcd_presenter_visual_allowed(reason,YES,NO)&&MCDTop(w.rootViewController)==mine;
+}
 // Early only: hide cards with the full exact visual shape and rows that
 // already have a validated collapse mapping. No structural changes, no
-// badge preview reparenting, no order/favourites transform or height updates.
 static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *cell,NSIndexPath *path){
-    if(!w||!table||!cell||!path||!MCDMyEnabled.count||MCDArmed||MCDKeyboard||
-       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    if(!w||!table||!cell||!path||!MCDMyEnabled.count||!MCDMineVisualContext(w,table))return;
+    if(WideRepairBusy)return;
+    if(WideCards&&cell==WideCell){
+        BOOL same=WideSame(table,cell,path);
+        BOOL repaired=!same&&WideRepairExact(table,cell,path);
+        if(same||repaired){
+            WideDress(WideCards.firstObject,YES);
+            if(repaired||WideNeedsPaint)MCDMarkEndpointDirty(MCDRetainedMineRoot);
+            return;
+        }
+        MCDLogRecord(@"badge_restore_predisplay",cell,path.section,path.row,0,NO);
+        WideRestore();
+    }
     if(MCDPairExpanded&&MCDPairCell==cell){
         // Preserve a still-matched V24 wide card; undo owned transforms if
         // UIKit recycled this very cell for a different row/content.
-        if([MCDPairPath isEqual:path]&&MCDPairHasName(MCDPairExpanded,MCDPairExpandedKind)&&
-           MCDPairHasName(MCDPairHidden,MCDPairExpandedKind==3?4:3))return;
+        if(MCDPairReviewVisual(table,cell,path))return;
         MCDRestoreMyPair();
     }
     if(!MCDMyHidden)MCDMyHidden=[NSMapTable weakToStrongObjectsMapTable];
     NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
     NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
     NSNumber *expected=MCDMyDelegate.mapping[path];
-    if(MCDMyDelegate&&[MCDMyDelegate validForCallbacks:table]&&expected&&
+    if([MCDMyEnabled containsIndex:17]&&MCDMyCouponShape(w,cell)){
+        MCDMyAdd(targets,ambiguous,17,cell.contentView);
+        MCDLogRecord(@"mine_coupon_predisplay",cell,path.section,path.row,cell.contentView.hidden,YES);
+    }else if(MCDMyDelegate&&[MCDMyDelegate validForCallbacks:table]&&expected&&
        [MCDMyDelegate.hiddenPaths containsObject:path]&&MCDMyRawMatches(cell,expected.unsignedIntegerValue)&&CGRectGetHeight(cell.bounds)<=2.0)
         targets[expected]=cell.contentView;
     else if(CGRectGetHeight(cell.bounds)>2.0){
@@ -1273,20 +1876,146 @@ static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *
         }
     }
     [targets enumerateKeysAndObjectsUsingBlock:^(NSNumber *kind,UIView *v,__unused BOOL *stop){
-        if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue]&&MCDVisualHideAtPath(v,cell,table,path))
-            [MCDMyHidden setObject:kind forKey:v];
+        if([MCDMyEnabled containsIndex:kind.unsignedIntegerValue]){
+            MCDMineEarlyFormalize(v);
+            BOOL previouslyBound=MCDVisualBound(v),wasVisible=!v.hidden;
+            if(MCDVisualHideAtPath(v,cell,table,path)){
+                [MCDMyHidden setObject:kind forKey:v];
+                if(!previouslyBound)MCDLogRecord(@"mine_item_hide",v,kind.unsignedIntegerValue,wasVisible,0,NO);
+                if(kind.unsignedIntegerValue==1)MCDColdMark(&MCDColdPrize);
+                if(kind.unsignedIntegerValue==2)MCDColdMark(&MCDColdWallet);
+            }
+        }
     }];
+    if((![MCDMyEnabled containsIndex:1]||MCDVisualBound(targets[@1]))&&
+       (![MCDMyEnabled containsIndex:2]||MCDVisualBound(targets[@2]))&&
+       ([MCDMyEnabled containsIndex:1]||[MCDMyEnabled containsIndex:2]))
+        MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_HIDDEN);
+    // First verified badge row: request existing outer before-waiting
+    // binding immediately instead of waiting for the 350ms fallback.
+    if(WideWanted()&&targets[@0]&&targets[@1]&&targets[@2]&&MCDRetainedMineRoot)
+        MCDMarkEndpointDirty(MCDRetainedMineRoot);
+}
+// V50: discover the unique attached Mine table by real ownership alone,
+// before any card shape is complete and whether or not the row-height
+// proxy will ever install (e.g. only prize/wallet hiding is enabled).
+// Observation forwards every original IMP; hiding still needs exact shape.
+static BOOL MCDObserveMineTable(UIWindow *w,UIViewController *root,UITableView *known){
+    if(!w||!root||root!=MCDRetainedMineRoot||!MCDMyEnabled.count||!root.viewIfLoaded)return NO;
+    UITableView *existing=MCDMineScopedTable;
+    if(existing){
+        BOOL delegateOK=existing.delegate==MCDMineScopedDelegate||
+            (existing.delegate==MCDMyDelegate&&MCDMyDelegate.table==existing&&
+             MCDMyDelegate.original==MCDMineScopedDelegate);
+        if(MCDInside(existing,root.viewIfLoaded)&&existing.window==w&&
+           object_getClass(existing)==MCDScopedTableClass&&
+           existing.dataSource==MCDMineScopedSource&&delegateOK){
+            MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_TABLE);MCDMineShieldBegin(existing,NO);return YES;
+        }
+        MCDRestoreMineTableObservation();
+        if(MCDMyDelegate.table==existing)MCDStopMyCollapse();
+    }
+    UITableView *table=known;
+    if(!table){
+        NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
+        MCDMyTables(root.viewIfLoaded,w,tables,0,&budget);
+        if(!budget||tables.count!=1)return NO;
+        table=tables.firstObject;
+    }
+    id<UITableViewDelegate> original=table.delegate==MCDMyDelegate?
+        MCDMyDelegate.original:table.delegate;
+    if(!table.dataSource||!original||table.window!=w||table==MCDHomeScopedTable||
+       !MCDInside(table,root.viewIfLoaded)||
+       (object_getClass(table)!=UITableView.class&&
+        !(object_getClass(table)==MCDScopedTableClass&&table==MCDMyDelegate.table)))return NO;
+    if(object_getClass(table)==UITableView.class&&!MCDInstallScopedObservation(table))return NO;
+    MCDMineScopedTable=table;MCDMineScopedSource=table.dataSource;MCDMineScopedDelegate=original;
+    MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_TABLE);
+    MCDMineShieldBegin(table,NO);
+    return YES;
+}
+static BOOL MCDMineLayoutBusy=NO;
+// After the confirmed Mine table's original layoutSubviews returns, only
+// revalidate its already attached cells. Exact right cards may be
+// provisionally hidden in this same layout pass; Wide expansion and all
+// structural row-height work stay in the external stable stage.
+static void MCDMineLayoutReview(UITableView *t){
+    if(!t||t!=MCDMineScopedTable||MCDMineLayoutBusy||!NSThread.isMainThread||
+       MCDUpdatingHeights||!MCDMyEnabled.count)return;
+    UIWindow *w=t.window;
+    if(!w||!MCDMineVisualContext(w,t))return;
+    BOOL delegateOK=t.delegate==MCDMineScopedDelegate||
+        (t.delegate==MCDMyDelegate&&MCDMyDelegate.table==t&&
+         MCDMyDelegate.original==MCDMineScopedDelegate);
+    if(t.dataSource!=MCDMineScopedSource||!delegateOK)return;
+    MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_LAYOUT);
+    MCDMineLayoutBusy=YES;
+    @try{
+        NSArray *views=t.subviews;
+        if(views.count>96){MCDReleaseMineEarly();return;}
+        NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
+        NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
+        for(UIView *v in views){
+            if(![v isKindOfClass:UITableViewCell.class]||!MCDLive(v,w)||
+               !CGRectIntersectsRect(v.frame,t.bounds))continue;
+            UITableViewCell *cell=(UITableViewCell *)v;
+            if([MCDMyEnabled containsIndex:17]&&MCDMyCouponShape(w,cell)){
+                MCDMyAdd(targets,ambiguous,17,cell.contentView);
+                MCDLogRecord(@"mine_coupon_layout",cell,(NSInteger)llround(cell.bounds.size.height),cell.contentView.hidden,0,YES);
+            }else MCDMyCards(w,(UITableViewCell *)v,targets,ambiguous);
+        }
+        if(targets[@0]||targets[@1]||targets[@2])MCDMineScopedVerified=YES;
+        NSMutableSet<UIView *> *desired=[NSMutableSet set];
+        for(NSNumber *key in @[@0,@1,@2,@17]){
+            NSUInteger kind=key.unsignedIntegerValue;
+            UIView *v=targets[key];
+            if(v&&[MCDMyEnabled containsIndex:kind])[desired addObject:v];
+        }
+        for(UIView *v in MCDMineEarlyHidden.allObjects){
+            if([desired containsObject:v])continue;
+            [MCDMineEarlyHidden removeObject:v];
+            if(v.hidden&&![MCDHiddenRecords objectForKey:v])v.hidden=NO;
+        }
+        for(NSNumber *key in @[@0,@1,@2,@17]){
+            NSUInteger kind=key.unsignedIntegerValue;
+            UIView *v=targets[key];
+            if(!v||![MCDMyEnabled containsIndex:kind])continue;
+            if(MCDVisualBound(v)){[MCDMineEarlyHidden removeObject:v];continue;}
+            if(v.hidden&&![MCDMineEarlyHidden containsObject:v])continue; // native-hidden: not ours
+            if(!v.hidden){
+                if(kind&&MCDDiagMs[MCD_DIAG_MINE][MCD_DIAG_HIDDEN])
+                    MCDDiagNoteReexposed(MCD_DIAG_MINE);
+                if(!MCDMineEarlyHidden)MCDMineEarlyHidden=[NSHashTable weakObjectsHashTable];
+                [MCDMineEarlyHidden addObject:v];
+                v.hidden=YES;
+            }
+        }
+        if((![MCDMyEnabled containsIndex:1]||targets[@1].hidden)&&
+           (![MCDMyEnabled containsIndex:2]||targets[@2].hidden)&&
+           ([MCDMyEnabled containsIndex:1]||[MCDMyEnabled containsIndex:2])&&
+           (targets[@1]||targets[@2]))
+            MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_HIDDEN);
+        if(WideWanted()&&targets[@0]&&targets[@1]&&targets[@2]&&MCDRetainedMineRoot)
+            MCDMarkEndpointDirty(MCDRetainedMineRoot);
+    }@finally{MCDMineLayoutBusy=NO;}
 }
 static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     if (!MCDMyEnabled.count || !MCDIsMine(top)) { MCDRestoreMy(); return; }
     NSMutableArray<UITableView *> *tables=[NSMutableArray array]; NSUInteger budget=3000;
     MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
     if (!budget || tables.count!=1) {
+        MCDLogRecord(@"mine_table_reject",top,tables.count,budget?0:1,0,YES);
+        WideRestore();
         if(!MCDMyDelegate||!MCDInside(MCDMyDelegate.table,top.viewIfLoaded)||
            ![MCDMyDelegate validIdentity:MCDMyDelegate.table])MCDRestoreMy();
         return;
     }
     UITableView *table=tables[0];
+    MCDObserveMineTable(w,top,table);
+    if(WideCards&&(!WideCell||MCDTableForCell(WideCell)!=table||![table.visibleCells containsObject:WideCell])){
+        MCDLogRecord(@"badge_restore_not_visible",WideCell,WideCell!=nil,MCDTableForCell(WideCell)==table,0,NO);
+        WideRestore();
+    }
     if(!table.visibleCells.count&&MCDMyDelegate.table==table&&[MCDMyDelegate validIdentity:table])return;
     [UIView performWithoutAnimation:^{
         // Force only the currently visible layout before each bounded pass.
@@ -1299,9 +2028,20 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
             [table layoutIfNeeded];
         }
     }];
+    if(WideCards){
+        NSIndexPath *path=WideCell?[table indexPathForCell:WideCell]:nil;
+        BOOL intact=WideCell&&WideSame(table,WideCell,path);
+        BOOL repaired=!intact&&WideCell&&WideRepairExact(table,WideCell,path);
+        BOOL hits=(intact||repaired)&&WideHits(w);
+        if(!hits){MCDLogRecord(@"badge_restore_layout",WideCell,intact,repaired,hits,NO);WideRestore();}
+    }
     NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
     NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
     for (UITableViewCell *cell in tables[0].visibleCells) {
+        if(WideCards&&cell==WideCell){
+            for(NSUInteger k=0;k<3;k++)MCDMyAdd(targets,ambiguous,k,WideCards[k]);
+            continue;
+        }
         NSUInteger kind=MCDMyCouponShape(w,cell)?17:MCDMyListKind(w,cell);
         if(kind==NSNotFound && MCDMyDelegate && [MCDMyDelegate validForCallbacks:tables[0]]) {
             NSIndexPath *path=[tables[0] indexPathForCell:cell];NSNumber *expected=path?MCDMyDelegate.mapping[path]:nil;
@@ -1317,15 +2057,28 @@ static void MCDApplyMy(UIWindow *w,UIViewController *top) {
     for (UIView *v in MCDMyHidden.keyEnumerator.allObjects) {
         NSNumber *kind=[MCDMyHidden objectForKey:v];
         if (targets[kind]!=v || !MCDMyVisualEligible(tables[0],kind.unsignedIntegerValue,v) || !MCDVisualBound(v)) {
+            NSInteger why=(targets[kind]!=v?1:0)|(!MCDMyVisualEligible(tables[0],kind.unsignedIntegerValue,v)?2:0)|(!MCDVisualBound(v)?4:0);
+            MCDLogRecord(@"mine_item_restore",v,kind.unsignedIntegerValue,why,v.hidden,NO);
             MCDVisualRestore(v); [MCDMyHidden removeObjectForKey:v];
         }
     }
     [targets enumerateKeysAndObjectsUsingBlock:^(NSNumber *kind,UIView *v,__unused BOOL *stop){
-        if(MCDMyVisualEligible(tables[0],kind.unsignedIntegerValue,v) && !v.hidden && ![MCDMyHidden objectForKey:v]) {
-            if(MCDVisualHide(v)) [MCDMyHidden setObject:kind forKey:v];
+        if(MCDMyVisualEligible(tables[0],kind.unsignedIntegerValue,v) && ![MCDMyHidden objectForKey:v]) {
+            MCDMineEarlyFormalize(v);
+            if(!v.hidden&&MCDVisualHide(v)){
+                [MCDMyHidden setObject:kind forKey:v];
+                MCDLogRecord(@"mine_item_hide",v,kind.unsignedIntegerValue,0,0,NO);
+                if(kind.unsignedIntegerValue==1)MCDColdMark(&MCDColdPrize);
+                if(kind.unsignedIntegerValue==2)MCDColdMark(&MCDColdWallet);
+            }
         }
     }];
-    MCDApplyMyPair(w,targets); MCDRenderBadgePreview(targets);MCDApplyMyBottomFill(tables[0]);
+    if((![MCDMyEnabled containsIndex:1]||MCDVisualBound(targets[@1]))&&
+       (![MCDMyEnabled containsIndex:2]||MCDVisualBound(targets[@2]))&&
+       ([MCDMyEnabled containsIndex:1]||[MCDMyEnabled containsIndex:2]))
+        MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_HIDDEN);
+    MCDApplyMyPair(w,targets); WideApply(w,table,targets);MCDApplyMyBottomFill(tables[0]);
+    if(WideCards&&!MCDDiagMs[MCD_DIAG_MINE][MCD_DIAG_CLICKABLE]&&WideHits(w))MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_CLICKABLE);
 }
 // Optional two-slot experiment, not a replacement navigation controller.
 // The exact original native hit controls are moved with their visible icons.
@@ -1494,7 +2247,6 @@ static UIControl *MCDIndependentMine(UIWindow *w, UIViewController *top) {
        !MCDInside([w hitTest:point withEvent:nil],matched))return nil;
     return matched;
 }
-static BOOL MCDMenuPending=NO;
 static __weak UIButton *MCDRequestedRecovery;
 static void MCDShowMenu(NSUInteger generation,NSUInteger retries) {
     if(generation!=MCDMenuGeneration)return;
@@ -1557,9 +2309,22 @@ static void MCDRequestStandaloneSettings(void){
 static MCDLab12Entry *MCDEntryTarget;
 static void MCDRefreshRecovery(UIWindow *w,UIViewController *top,UIControl *mine){
     UITabBarController *tabs=MCDSafeEndpointRoot(w,top);
-    // An explicit emergency route is present on Mine while the tab
-    // experiment is enabled, or any eligible root page without a binding.
-    if(!tabs || !mcd_recovery_needed(mine!=nil,tabs.selectedIndex==tabs.viewControllers.count-1,MCDTwoTabEnabled||MCDStandaloneEnabled)){
+    // V41: hide the floating recovery button when a genuine settings
+    // entry is bound. Native gestures and SwiftUI's own exclusive Mine
+    // long press are separate; do not mistake a visible panel for a
+    // bound entry. Keep the emergency route only on a valid root with
+    // no confirmed long-press entry, so settings can always be recovered.
+    BOOL bound=NO;
+    if(mine&&mine==MCDStandalonePanel){
+        bound=MCDStandaloneContext(w,top)&&[MCDStandaloneHost isGlassFallback]&&
+            [MCDStandaloneHost respondsToSelector:@selector(setSettingsAction:)]&&
+            MCDKind(MCDStandaloneTitles.lastObject)==MCD_MINE;
+    }else if(mine){
+        bound=mine==MCDMineControl&&MCDMinePress&&MCDMinePress.enabled&&
+            MCDMinePress.view==mine&&MCDMinePress.delegate==MCDEntryTarget&&
+            [mine.gestureRecognizers containsObject:MCDMinePress]&&mine.userInteractionEnabled&&MCDLive(mine,w);
+    }
+    if(!tabs || !mcd_recovery_needed(bound,tabs.selectedIndex==tabs.viewControllers.count-1,MCDTwoTabEnabled||MCDStandaloneEnabled)){
         MCDRemoveRecovery(); return;
     }
     if(MCDRecoveryButton.superview!=w){
@@ -1589,24 +2354,513 @@ static unsigned MCDDirtyMask=0;
 static BOOL MCDDirtyFlushing=NO;
 static CFRunLoopObserverRef MCDDirtyObserver;
 static __weak UITabBarController *MCDRetainedTabRoots;
-static __weak UIViewController *MCDRetainedHomeRoot,*MCDRetainedMineRoot,*MCDRetainedHomeContainer,*MCDRetainedMineContainer;
 static UIViewController *MCDFirstTabRoot(UIViewController *entry){
     return [entry isKindOfClass:UINavigationController.class]?((UINavigationController *)entry).viewControllers.firstObject:entry;
 }
+// V27. An authorized Home <-> Mine choice gets one short, non-interactive
+// visual repair window. The link itself is the generation token. Never use
+// these callbacks to discover rows, change layout, or mutate navigation.
+static CADisplayLink *MCDGuardLink;
+static __weak UIWindow *MCDGuardWindow;
+static NSUInteger MCDGuardFrom,MCDGuardTo;
+static CFTimeInterval MCDGuardStart;
+static unsigned MCDGuardTicks;
+static BOOL MCDGuardBusy,MCDGuardCommitted;
+static void MCDGuardStop(void){
+    [MCDGuardLink invalidate];MCDGuardLink=nil;MCDGuardWindow=nil;
+    MCDGuardTicks=0;MCDGuardCommitted=NO;
+}
+static BOOL MCDGuardRootMatches(UIViewController *entry,UIViewController *root){
+    if(!entry||!root||MCDFirstTabRoot(entry)!=root||entry.presentedViewController||
+       root.presentedViewController||root.isBeingDismissed||MCDSensitiveController(root))return NO;
+    return ![entry isKindOfClass:UINavigationController.class]||
+        ((UINavigationController *)entry).topViewController==root;
+}
+static BOOL MCDGuardContext(UIWindow *w){
+    UITabBarController *tabs=MCDRetainedTabRoots;
+    if(!w||!w.isKeyWindow||w.hidden||w!=MCDGuardWindow||!tabs||tabs!=MCDStandaloneOwner||
+       !MCDStandaloneEnabled||!MCDStandalonePanel||MCDStandalonePanel.superview!=tabs.viewIfLoaded||
+       tabs.viewIfLoaded.window!=w||tabs.presentedViewController||MCDArmed||MCDKeyboard||MCDMenuPending||
+       MCDSettings.presentingViewController||MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()||
+       !MCDStandaloneModel(tabs)||!mcd_endpoint_switch(tabs.viewControllers.count,MCDGuardFrom,MCDGuardTo)||
+       (tabs.selectedIndex!=MCDGuardTo&&(MCDGuardCommitted||tabs.selectedIndex!=MCDGuardFrom))||
+       tabs.viewControllers.firstObject!=MCDRetainedHomeContainer||tabs.viewControllers.lastObject!=MCDRetainedMineContainer||
+       !MCDGuardRootMatches(MCDRetainedHomeContainer,MCDRetainedHomeRoot)||
+       !MCDGuardRootMatches(MCDRetainedMineContainer,MCDRetainedMineRoot))return NO;
+    UIViewController *top=MCDTop(w.rootViewController);
+    return top&&(top==MCDRetainedHomeRoot||top==MCDRetainedMineRoot);
+}
+// V28. Visual pass over actual attached cells after the original table layout.
+// Never infer a row index or touch the data source. Normal binding takes over.
+static BOOL MCDHomeEarlyMarketing(UIWindow *w,UITableViewCell *cell){
+    CGRect row=MCDRect(cell,w);
+    if(!MCDNearRect(row,row,0,0,440,160))return NO;
+    for(UIView *right in cell.contentView.subviews){
+        if(!MCDNearRect(MCDRect(right,w),row,258,48,164,112))continue;
+        UIView *party=nil,*corp=nil;
+        for(UIView *card in right.subviews){
+            if(!card.userInteractionEnabled||!MCDHasTap(card)||fabs(card.bounds.size.width-77)>=8||
+               fabs(card.bounds.size.height-77)>=8)continue;
+            if(MCDCardStillMatches(card,right,YES)){if(party)return NO;party=card;}
+            if(MCDCardStillMatches(card,right,NO)){if(corp)return NO;corp=card;}
+        }
+        if(party&&corp&&party!=corp&&MCDMarketingShape(w,cell,right,party,corp))return YES;
+    }
+    return NO;
+}
+static void MCDReviewAttachedHome(UITableView *t,BOOL outer){
+    if(!t||t!=MCDHomeScopedTable||MCDHomeEarlyBusy||!NSThread.isMainThread||
+       MCDUpdatingHeights||(!outer&&MCDDirtyFlushing)||MCDArmed||MCDKeyboard||MCDMenuPending||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    UIWindow *w=t.window;UIViewController *home=MCDRetainedHomeRoot;
+    UITabBarController *tabs=MCDRetainedTabRoots;
+    if(!w||!w.isKeyWindow||!home||!tabs||tabs.selectedIndex!=0||tabs.viewControllers.firstObject!=MCDRetainedHomeContainer||
+       !MCDGuardRootMatches(MCDRetainedHomeContainer,home)||!MCDInside(t,home.viewIfLoaded)||
+       object_getClass(t)!=MCDScopedTableClass||!MCDHomeScopedSource||!MCDHomeScopedDelegate||
+       t.dataSource!=MCDHomeScopedSource||t.delegate!=MCDHomeScopedDelegate||
+       MCDTop(w.rootViewController)!=home||MCDSafeEndpointRoot(w,home)!=tabs)return;
+    // Modal/alert/keyboard/background never receive visual changes; a plain
+    // tab transition on this verified selected root may.
+    MCDPresenterReason reason=MCD_PRESENTER_READY;
+    UIViewController *presenter=MCDDiagnosticPresenterWithReason(w,&reason);
+    if(presenter!=home&&!mcd_presenter_visual_allowed(reason,YES,MCDSensitiveController(home)))return;
+    MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_LAYOUT);
+    MCDHomeEarlyBusy=YES;
+    @try{
+        NSArray *views=t.subviews;
+        if(views.count>96){MCDReleaseEarlyHome();return;}
+        UITableViewCell *shortcut=nil,*market=nil,*yellow=nil;
+        NSUInteger s=0,m=0,y=0;
+        for(UIView *v in views){
+            if(![v isKindOfClass:UITableViewCell.class]||!MCDLive(v,w)||
+               !CGRectIntersectsRect(v.frame,t.bounds))continue;
+            UITableViewCell *c=(UITableViewCell *)v;
+            if(MCDShortcutsEnabled&&MCDShortcutShape(w,c)){shortcut=c;s++;}
+            if((MCDMarketingEnabled||MCDYellowEnabled)&&MCDHomeEarlyMarketing(w,c)){market=c;m++;}
+        }
+        if(MCDYellowEnabled&&m==1)for(UIView *v in views){
+            if([v isKindOfClass:UITableViewCell.class]&&MCDLive(v,w)&&CGRectIntersectsRect(v.frame,t.bounds)&&
+               MCDYellowShape(w,(UITableViewCell *)v,market)){yellow=(UITableViewCell *)v;y++;}
+        }
+        if(s==1||m==1)MCDHomeScopedVerified=YES;
+        if(m==1)MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_SHAPE);
+        UIView *targets[]={s==1?shortcut.contentView:nil,m==1&&MCDMarketingEnabled?market.contentView:nil,
+                           y==1?yellow.contentView:nil};
+        for(UIView *v in MCDEarlyHome.allObjects){
+            if(v==targets[0]||v==targets[1]||v==targets[2])continue;
+            [MCDEarlyHome removeObject:v];
+            if(v.hidden&&![MCDHiddenRecords objectForKey:v])v.hidden=NO;
+        }
+        for(unsigned i=0;i<3;i++){
+            UIView *v=targets[i];if(!v||v.hidden)continue;
+            if(i==1&&MCDDiagMs[MCD_DIAG_HOME][MCD_DIAG_HIDDEN])
+                MCDDiagNoteReexposed(MCD_DIAG_HOME);
+            if([MCDHiddenRecords objectForKey:v]){
+                if(!MCDVisualStillOwned(v))continue;
+            }else{
+                if(!MCDEarlyHome)MCDEarlyHome=[NSHashTable weakObjectsHashTable];
+                [MCDEarlyHome addObject:v];
+            }
+            v.hidden=YES;
+            if(i==1){MCDColdMark(&MCDColdMarketing);MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_HIDDEN);}
+        }
+    }@finally{MCDHomeEarlyBusy=NO;}
+}
+static void MCDHomeEarlyPass(UITableView *t){MCDReviewAttachedHome(t,NO);}
+// V50: table discovery no longer waits for a complete shortcut/marketing
+// shape (the V49 chicken-and-egg that left cold start to timers). Real
+// ownership is enough to observe: retained selected Home root, unique
+// attached exact-class table with its original source/delegate. Hiding
+// still requires the unchanged unique exact shapes, labels and gestures;
+// an unknown yellow row is never guessed. A table that never verifies a
+// target is unobserved when the bounded window ends.
+static void MCDObserveColdHomeTable(UIWindow *w,UIViewController *root){
+    if(root!=MCDRetainedHomeRoot||MCDSafeEndpointRoot(w,root)!=MCDRetainedTabRoots||
+       MCDRetainedTabRoots.selectedIndex!=0||!(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled))return;
+    if(MCDHomeScopedTable){
+        if(MCDInside(MCDHomeScopedTable,root.viewIfLoaded)&&MCDHomeScopedTable.window==w&&
+           object_getClass(MCDHomeScopedTable)==MCDScopedTableClass&&
+           MCDHomeScopedTable.dataSource==MCDHomeScopedSource&&
+           MCDHomeScopedTable.delegate==MCDHomeScopedDelegate){
+            MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_TABLE);return;
+        }
+        MCDRestoreHomeTableObservation();
+    }
+    NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
+    MCDMyTables(root.viewIfLoaded,w,tables,0,&budget);
+    if(!budget||tables.count!=1){MCDLogRecord(@"home_table_reject",root,tables.count,budget?0:1,0,YES);return;}
+    UITableView *table=tables.firstObject;
+    MCDLogRecord(@"home_table_candidate",table,table.dataSource!=nil,table.delegate!=nil,object_getClass(table)==UITableView.class,YES);
+    if(table==MCDMyDelegate.table||table==MCDMineScopedTable||
+       object_getClass(table)!=UITableView.class||!table.dataSource||!table.delegate||
+       table.window!=w||!MCDInside(table,root.viewIfLoaded))return;
+    if(table.subviews.count>96)return;
+    if(MCDInstallScopedObservation(table)){
+        MCDHomeScopedTable=table;MCDHomeScopedSource=table.dataSource;MCDHomeScopedDelegate=table.delegate;
+        MCDHomeScopedVerified=NO;
+        MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_TABLE);
+        // The shape may already be complete in this same pass.
+        MCDReviewAttachedHome(table,YES);
+    }
+}
+static void MCDReconcileHome(UIWindow *w,UIViewController *top){
+    // A reload can replace the three rows before both native order labels
+    // return. Keep provisional hides only through a fresh shape check.
+    if(MCDEarlyHome.count&&MCDHomeState(w,top,NO))MCDReleaseEarlyHome();
+    MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDObserveKnownHomeTable(top);
+    MCDObserveColdHomeTable(w,top);
+    if(MCDMarketingApplied){MCDColdMark(&MCDColdMarketing);MCDDiagMark(MCD_DIAG_HOME,MCD_DIAG_HIDDEN);}
+    if(MCDEarlyHome.count||(MCDShortcutsEnabled&&!MCDShortcutsApplied)||
+       (MCDMarketingEnabled&&!MCDMarketingApplied)||(MCDYellowEnabled&&!MCDYellowApplied))
+        MCDReviewAttachedHome(MCDHomeScopedTable,YES);
+}
+static BOOL MCDGuardOwned(UIView *content,UITableViewCell *cell,UITableView *table){
+    if(!content||!cell||content!=cell.contentView)return NO;
+    MCDLab13HiddenRecord *r=[MCDHiddenRecords objectForKey:content];
+    return r.cell==cell&&r.table==table&&MCDVisualStillOwned(content);
+}
+static BOOL MCDGuardHome(UIWindow *w,UITableView *table){
+    if(!table||table.window!=w||object_getClass(table)!=MCDScopedTableClass||
+       !MCDHomeScopedSource||!MCDHomeScopedDelegate||table.dataSource!=MCDHomeScopedSource||
+       table.delegate!=MCDHomeScopedDelegate||!MCDInside(table,MCDRetainedHomeRoot.viewIfLoaded))return NO;
+    BOOL ready=YES;
+    if(MCDShortcutsEnabled){
+        if(MCDShortcutsApplied&&MCDGuardOwned(MCDShortcutsContent,MCDShortcutsCell,table)&&
+           MCDShortcutShape(w,MCDShortcutsCell)){
+            if(!MCDShortcutsContent.hidden)MCDShortcutsContent.hidden=YES;
+        }else ready=NO;
+    }
+    if(!MCDMarketingEnabled&&!MCDYellowEnabled)return ready;
+    if(!MCDMarketingCell||MCDTableForCell(MCDMarketingCell)!=table||
+       !MCDMarketingShape(w,MCDMarketingCell,MCDCardParent,MCDPartyCard,MCDCorpCard))return NO;
+    if(MCDMarketingEnabled){
+        if(MCDMarketingApplied&&MCDGuardOwned(MCDMarketingContent,MCDMarketingCell,table)){
+            if(!MCDMarketingContent.hidden)MCDMarketingContent.hidden=YES;
+        }else ready=NO;
+    }
+    if(MCDYellowEnabled){
+        if(MCDYellowApplied&&MCDGuardOwned(MCDYellowContent,MCDYellowCell,table)&&
+           MCDYellowShape(w,MCDYellowCell,MCDMarketingCell)){
+            if(!MCDYellowContent.hidden)MCDYellowContent.hidden=YES;
+        }else ready=NO;
+    }
+    return ready;
+}
+static BOOL MCDGuardVisualPass(UIViewController *root,UITableView *table){
+    if(!MCDGuardLink||MCDGuardBusy||MCDUpdatingHeights||MCDDirtyFlushing||!NSThread.isMainThread)return NO;
+    UIWindow *w=MCDGuardWindow;
+    if(!mcd_endpoint_live(CACurrentMediaTime()-MCDGuardStart,MCDGuardTicks,MCDGuardContext(w))){
+        MCDGuardStop();return NO;
+    }
+    BOOL homeReady=NO;
+    MCDGuardBusy=YES;
+    @try{
+        if((!root||root==MCDRetainedHomeRoot)&&(!table||table==MCDHomeScopedTable))
+            homeReady=MCDGuardHome(w,MCDHomeScopedTable);
+        if((!root||root==MCDRetainedMineRoot)&&WideCell&&WideCards.count==3){
+            UITableView *mine=MCDTableForCell(WideCell);
+            if(mine&&mine.window==w&&(!table||table==mine)&&MCDInside(mine,MCDRetainedMineRoot.viewIfLoaded)&&
+               MCDMyDelegate.table==mine&&[MCDMyDelegate validIdentity:mine]&&
+               WideSame(mine,WideCell,WidePath))
+                WideDress(WideCards.firstObject,NO);
+        }
+        if((!root||root==MCDRetainedMineRoot)&&MCDPairCell&&MCDPairExpanded){
+            UITableView *mine=MCDTableForCell(MCDPairCell);
+            if(mine&&mine.window==w&&(!table||table==mine)&&MCDInside(mine,MCDRetainedMineRoot.viewIfLoaded)&&
+               (!MCDMyDelegate||(MCDMyDelegate.table==mine&&[MCDMyDelegate validIdentity:mine])))
+                MCDPairReviewVisual(mine,MCDPairCell,MCDPairPath);
+        }
+    }@finally{MCDGuardBusy=NO;}
+    return homeReady;
+}
+@interface MCDLab27EndpointClock : NSObject
+- (void)tick:(CADisplayLink *)link;
+@end
+@implementation MCDLab27EndpointClock
+- (void)tick:(CADisplayLink *)link {
+    if(link!=MCDGuardLink)return;
+    MCDGuardVisualPass(nil,nil);
+    if(link!=MCDGuardLink)return;
+    if(++MCDGuardTicks>=12)MCDGuardStop();
+}
+@end
+static void MCDGuardBegin(UIWindow *w,UITabBarController *tabs,NSUInteger to){
+    MCDGuardStop();
+    if(!mcd_endpoint_switch(tabs.viewControllers.count,tabs.selectedIndex,to)||
+       (!MCDShortcutsEnabled&&!MCDMarketingEnabled&&!MCDYellowEnabled&&!MCDPairExpanded&&!WideCards))return;
+    MCDGuardWindow=w;MCDGuardFrom=tabs.selectedIndex;MCDGuardTo=to;
+    if(!MCDGuardContext(w)){MCDGuardStop();return;}
+    MCDGuardStart=CACurrentMediaTime();
+    MCDGuardLink=[CADisplayLink displayLinkWithTarget:[MCDLab27EndpointClock new] selector:@selector(tick:)];
+    [MCDGuardLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    MCDGuardVisualPass(nil,nil);
+}
+static void MCDGuardSelected(UITabBarController *tabs){
+    if(!MCDGuardLink)return;
+    if(tabs!=MCDRetainedTabRoots||tabs.selectedIndex!=MCDGuardTo){MCDGuardStop();return;}
+    MCDGuardCommitted=YES;
+    MCDGuardVisualPass(nil,nil);
+    if(MCDGuardLink)MCDMarkEndpointDirty(MCDGuardTo==0?MCDRetainedHomeRoot:MCDRetainedMineRoot);
+}
+// V50 bounded first-entry observation, one window per page per process.
+// Native layout/reload/willDisplay events do the hiding; this display link
+// only merges checks of the already confirmed attached table and stops on
+// success, leaving, modal, background, identity change or 600ms timeout.
+static BOOL MCDObserveArmed[2],MCDObserveConsumed[2],MCDObserveActive[2],MCDObserveVisited[2];
+static NSUInteger MCDObserveGeneration[2];
+static CFTimeInterval MCDObserveStart[2];
+static unsigned MCDObserveTicks[2],MCDObserveReconcileTick[2];
+static CADisplayLink *MCDObserveLink[2];
+static __weak UIViewController *MCDObserveHomeRoot,*MCDObserveMineRoot;
+static UIViewController *MCDObserveRootForPage(MCDDiagPage page){
+    return page==MCD_DIAG_HOME?MCDObserveHomeRoot:MCDObserveMineRoot;
+}
+static BOOL MCDObserveEnabled(MCDDiagPage page){
+    if(page==MCD_DIAG_HOME)return MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled;
+    return [MCDMyEnabled containsIndex:0]||[MCDMyEnabled containsIndex:1]||[MCDMyEnabled containsIndex:2];
+}
+static void MCDObservationArm(void){
+    // Armed once at first binding, before either endpoint is visited. A
+    // module enabled later in settings uses the normal refresh paths.
+    if(!MCDObserveVisited[MCD_DIAG_HOME]&&MCDObserveEnabled(MCD_DIAG_HOME))
+        MCDObserveArmed[MCD_DIAG_HOME]=YES;
+    if(!MCDObserveVisited[MCD_DIAG_MINE]&&MCDObserveEnabled(MCD_DIAG_MINE))
+        MCDObserveArmed[MCD_DIAG_MINE]=YES;
+}
+static void MCDObservationStopPage(MCDDiagPage page,MCDObserveStop reason){
+    if(page!=MCD_DIAG_HOME&&page!=MCD_DIAG_MINE)return;
+    if(!MCDObserveActive[page])return;
+    [MCDObserveLink[page] invalidate];MCDObserveLink[page]=nil;
+    MCDObserveActive[page]=NO;MCDObserveConsumed[page]=YES;
+    ++MCDObserveGeneration[page];
+    if(page==MCD_DIAG_HOME)MCDHomeObservationActive=NO;else MCDMineObservationActive=NO;
+    MCDDiagStopReason[page]=reason;
+    MCDLogRecord(@"observe_stop",nil,page,reason,page==MCD_DIAG_MINE?1:0,NO);
+    MCDDiagMark(page,MCD_DIAG_STOP);
+    if(reason==MCD_OBSERVE_STOP_SUCCESS)MCDDiagMark(page,MCD_DIAG_READY);
+    // A table that never verified a target was only a candidate: restore
+    // its original class and fall back to the pre-V50 event/timer paths.
+    if(reason==MCD_OBSERVE_STOP_TIMEOUT&&page==MCD_DIAG_HOME&&!MCDHomeScopedVerified)
+        MCDRestoreHomeTableObservation();
+    if(reason==MCD_OBSERVE_STOP_TIMEOUT&&page==MCD_DIAG_MINE&&!MCDMineScopedVerified&&
+       MCDMineScopedTable!=MCDMyDelegate.table)
+        MCDRestoreMineTableObservation();
+}
+static BOOL MCDObserveHomeDone(void){
+    NSUInteger enabled=(MCDShortcutsEnabled?1:0)+(MCDMarketingEnabled?1:0)+(MCDYellowEnabled?1:0);
+    if(!enabled)return YES;
+    NSUInteger formal=(MCDShortcutsEnabled&&MCDShortcutsApplied&&MCDShortcutsContent.hidden?1:0)+
+        (MCDMarketingEnabled&&MCDMarketingApplied&&MCDMarketingContent.hidden?1:0)+
+        (MCDYellowEnabled&&MCDYellowApplied&&MCDYellowContent.hidden?1:0);
+    return formal+MCDEarlyHome.count>=enabled;
+}
+static BOOL MCDObserveMineDone(UIWindow *w,NSDictionary<NSNumber *,UIView *> *targets){
+    for(NSUInteger kind=0;kind<3;kind++){
+        if(![MCDMyEnabled containsIndex:kind])continue;
+        UIView *v=targets[@(kind)];
+        if(!v||!v.hidden)return NO;
+        if(!MCDVisualBound(v)&&![MCDMineEarlyHidden containsObject:v])return NO;
+    }
+    if(WideWanted()){
+        if(!WideCards||!WideCell||!WideHits(w))return NO;
+        MCDDiagMark(MCD_DIAG_MINE,MCD_DIAG_CLICKABLE);
+        return YES;
+    }
+    return YES;
+}
+static MCDObserveStop MCDObserveContextStop(MCDDiagPage page,UIWindow *w,UIViewController *root){
+    if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)
+        return MCD_OBSERVE_STOP_BACKGROUND;
+    if(MCDKeyboard||MCDArmed||MCDMenuPending||MCDSettings.presentingViewController||
+       MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())
+        return MCD_OBSERVE_STOP_MODAL;
+    if(!w||!root||root!=MCDObserveRootForPage(page))return MCD_OBSERVE_STOP_IDENTITY;
+    if(MCDSensitiveController(root))return MCD_OBSERVE_STOP_MODAL;
+    UITabBarController *tabs=MCDRetainedTabRoots;
+    if(!tabs||MCDSafeEndpointRoot(w,root)!=tabs)return MCD_OBSERVE_STOP_IDENTITY;
+    NSUInteger selected=tabs.selectedIndex;
+    BOOL selectedOK=page==MCD_DIAG_HOME?selected==0:selected==tabs.viewControllers.count-1;
+    if(!selectedOK)return MCD_OBSERVE_STOP_LEAVE;
+    MCDPresenterReason reason=MCD_PRESENTER_READY;
+    UIViewController *top=MCDDiagnosticPresenterWithReason(w,&reason);
+    if(top==root)return MCD_OBSERVE_STOP_NONE;
+    if(top&&(top==MCDRetainedHomeRoot||top==MCDRetainedMineRoot))return MCD_OBSERVE_STOP_LEAVE;
+    if(mcd_presenter_visual_allowed(reason,YES,NO)&&MCDTop(w.rootViewController)==root)
+        return MCD_OBSERVE_STOP_NONE;
+    if(mcd_presenter_action(reason)==MCD_PRESENTER_ACT_SUSPEND)return MCD_OBSERVE_STOP_MODAL;
+    return MCD_OBSERVE_STOP_IDENTITY;
+}
+static void MCDObservationTick(MCDDiagPage page,NSUInteger generation,CADisplayLink *link);
+@interface MCDLab50ObservationClock : NSObject
+@property(nonatomic) MCDDiagPage page;
+@property(nonatomic) NSUInteger generation;
+- (void)tick:(CADisplayLink *)link;
+@end
+@implementation MCDLab50ObservationClock
+- (void)tick:(CADisplayLink *)link{ MCDObservationTick(self.page,self.generation,link); }
+@end
+static void MCDObservationTick(MCDDiagPage page,NSUInteger generation,CADisplayLink *link){
+    if(page!=MCD_DIAG_HOME&&page!=MCD_DIAG_MINE)return;
+    if(!MCDObserveActive[page]||generation!=MCDObserveGeneration[page]||link!=MCDObserveLink[page])return;
+    ++MCDObserveTicks[page];
+    double elapsed=CACurrentMediaTime()-MCDObserveStart[page];
+    UIWindow *w=MCDActiveWindow();
+    UIViewController *root=MCDObserveRootForPage(page);
+    if(!mcd_observe_live(elapsed,MCDObserveTicks[page],YES,YES,NO)){
+        MCDObservationStopPage(page,MCD_OBSERVE_STOP_TIMEOUT);return;
+    }
+    MCDObserveStop stop=MCDObserveContextStop(page,w,root);
+    if(stop!=MCD_OBSERVE_STOP_NONE){MCDObservationStopPage(page,stop);return;}
+    if(page==MCD_DIAG_HOME){
+        BOOL identityOK=MCDHomeScopedTable&&MCDInside(MCDHomeScopedTable,root.viewIfLoaded)&&
+            MCDHomeScopedTable.dataSource==MCDHomeScopedSource&&
+            MCDHomeScopedTable.delegate==MCDHomeScopedDelegate;
+        if(identityOK)MCDReviewAttachedHome(MCDHomeScopedTable,YES);
+        else if(MCDObserveTicks[page]%6==1)MCDObserveColdHomeTable(w,root);
+        if(MCDObserveHomeDone()){
+            // Formalize a provisional hide once, in this same pass, when the
+            // native order labels are present; otherwise the scoped table
+            // observation keeps revalidating after the link stops.
+            if(MCDEarlyHome.count&&MCDObserveTicks[page]-MCDObserveReconcileTick[page]>=6&&
+               MCDHomeState(w,root,NO)){
+                MCDObserveReconcileTick[page]=MCDObserveTicks[page];
+                MCDReconcileHome(w,root);
+            }
+            if(MCDObserveHomeDone())MCDObservationStopPage(page,MCD_OBSERVE_STOP_SUCCESS);
+        }
+        return;
+    }
+    // Mine: confirmed table only; discovery is throttled to an event-scale
+    // cadence, never a root traversal on every display-link tick.
+    BOOL mineIdentityOK=MCDMineScopedTable&&MCDInside(MCDMineScopedTable,root.viewIfLoaded)&&
+        MCDMineScopedTable.dataSource==MCDMineScopedSource&&
+        (MCDMineScopedTable.delegate==MCDMineScopedDelegate||
+         (MCDMineScopedTable.delegate==MCDMyDelegate&&MCDMyDelegate.table==MCDMineScopedTable&&
+          MCDMyDelegate.original==MCDMineScopedDelegate));
+    if(!mineIdentityOK){
+        if(MCDObserveTicks[page]%6==1)MCDObserveMineTable(w,root,nil);
+        return;
+    }
+    UITableView *table=MCDMineScopedTable;
+    MCDMineLayoutReview(table);
+    NSMutableDictionary<NSNumber *,UIView *> *targets=[NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *ambiguous=[NSMutableSet set];
+    NSMutableSet<UITableViewCell *> *cardCells=[NSMutableSet set];
+    for(UITableViewCell *cell in table.visibleCells){
+        if(WideCards&&cell==WideCell){
+            for(NSUInteger k=0;k<3;k++)MCDMyAdd(targets,ambiguous,k,WideCards[k]);
+            [cardCells addObject:cell];continue;
+        }
+        NSUInteger before=targets.count;
+        MCDMyCards(w,cell,targets,ambiguous);
+        if(targets.count>before&&(targets[@0]||targets[@1]||targets[@2]))[cardCells addObject:cell];
+    }
+    // Formalize/Wide only when every card target came from one unambiguous
+    // row; a duplicate three-card row must not be bypassed cell-by-cell.
+    UITableViewCell *cardCell=cardCells.count==1&&
+        ![ambiguous containsObject:@0]&&![ambiguous containsObject:@1]&&
+        ![ambiguous containsObject:@2]?cardCells.anyObject:nil;
+    if(targets[@0]||targets[@1]||targets[@2])MCDMineScopedVerified=YES;
+    // Formalize exact right-card hides outside layout, then Wide only in a
+    // stable external stage with a fully visible row and READY presenter.
+    MCDPresenterReason reason=MCD_PRESENTER_READY;
+    UIViewController *top=MCDDiagnosticPresenterWithReason(w,&reason);
+    if(cardCell&&top==root&&!MCDRootLayoutBusy&&!MCDMineLayoutBusy&&!MCDHomeEarlyBusy){
+        NSIndexPath *path=[table indexPathForCell:cardCell];
+        if(path)MCDPreDisplayMyCell(w,table,cardCell,path);
+        if(WideWanted()&&targets[@0]&&targets[@1]&&targets[@2]&&!WideCards&&
+           MCDVisualBound(targets[@1])&&MCDVisualBound(targets[@2])&&
+           MCDCanRelayout(table)&&CACurrentMediaTime()>=WideRetry&&
+           CGRectContainsRect(w.bounds,MCDRect(cardCell,w)))
+            WideApply(w,table,targets);
+    }
+    if(MCDObserveMineDone(w,targets))MCDObservationStopPage(page,MCD_OBSERVE_STOP_SUCCESS);
+}
+static void MCDObservationMaybeStart(UIWindow *w,UIViewController *root){
+    if(!w||!root||!NSThread.isMainThread)return;
+    MCDDiagPage page=root==MCDRetainedHomeRoot?MCD_DIAG_HOME:
+        root==MCDRetainedMineRoot?MCD_DIAG_MINE:(MCDDiagPage)-1;
+    if(page!=MCD_DIAG_HOME&&page!=MCD_DIAG_MINE)return;
+    MCDObserveVisited[page]=YES;
+    // Context check needs the candidate root recorded first; a replaced
+    // root identity supersedes a stale recorded one while inactive.
+    if(!MCDObserveActive[page]){
+        if(page==MCD_DIAG_HOME)MCDObserveHomeRoot=root;else MCDObserveMineRoot=root;
+    }
+    BOOL context=MCDObserveContextStop(page,w,root)==MCD_OBSERVE_STOP_NONE;
+    if(!context&&!MCDObserveActive[page]){
+        if(page==MCD_DIAG_HOME)MCDObserveHomeRoot=nil;else MCDObserveMineRoot=nil;
+    }
+    if(!mcd_observe_can_start(MCDObserveArmed[page],MCDObserveConsumed[page],
+                              MCDObserveActive[page],context,MCDObserveEnabled(page)))return;
+    MCDObserveActive[page]=YES;
+    MCDLogRecord(@"observe_start",root,page,0,0,NO);
+    MCDObserveStart[page]=CACurrentMediaTime();
+    MCDObserveTicks[page]=0;MCDObserveReconcileTick[page]=0;
+    NSUInteger generation=++MCDObserveGeneration[page];
+    if(page==MCD_DIAG_HOME){MCDObserveHomeRoot=root;MCDHomeObservationActive=YES;}
+    else{MCDObserveMineRoot=root;MCDMineObservationActive=YES;}
+    MCDDiagStart(page);MCDDiagMark(page,MCD_DIAG_ROOT);
+    if(page==MCD_DIAG_HOME){
+        MCDObserveColdHomeTable(w,root);
+        if(MCDHomeScopedTable)MCDReviewAttachedHome(MCDHomeScopedTable,YES);
+        if(MCDObserveHomeDone()){MCDObservationStopPage(page,MCD_OBSERVE_STOP_SUCCESS);return;}
+    }else{
+        MCDObserveMineTable(w,root,nil);
+        if(MCDMineScopedTable)MCDMineLayoutReview(MCDMineScopedTable);
+    }
+    MCDLab50ObservationClock *clock=[MCDLab50ObservationClock new];
+    clock.page=page;clock.generation=generation;
+    CADisplayLink *link=[CADisplayLink displayLinkWithTarget:clock selector:@selector(tick:)];
+    MCDObserveLink[page]=link;
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    // One merged check in the starting pass, but never structural work
+    // inside a root layout/appear callback: there the first display-link
+    // tick is the external stable stage.
+    if(!MCDRootLayoutBusy)MCDObservationTick(page,generation,link);
+}
 static void MCDClearRetainedRootEffects(void){
-    MCDDirtyMask=0;MCDRestoreHome();MCDRestoreMy();
+    MCDMineShieldReset();
+    if(MCDRetainedTabRoots)MCDLogRecord(@"root_effects_clear",MCDRetainedTabRoots,MCDMarketingApplied,WideCards!=nil,MCDSkinPairLayer!=nil,NO);
+    MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_IDENTITY);
+    MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_IDENTITY);
+    MCDGuardStop();MCDDirtyMask=0;MCDRestoreHome();MCDRestoreMy();MCDRestoreSkin();
     MCDRetainedTabRoots=nil;MCDRetainedHomeRoot=nil;MCDRetainedMineRoot=nil;MCDRetainedHomeContainer=nil;MCDRetainedMineContainer=nil;
+}
+static BOOL MCDRetainedTransitionIdentity(UIWindow *w){
+    UITabBarController *tabs=MCDRetainedTabRoots;
+    if(!w||!tabs||MCDArmed||MCDKeyboard||MCDMenuPending||MCDSettings.presentingViewController||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return NO;
+    NSUInteger count=tabs.viewControllers.count,selected=tabs.selectedIndex;
+    if((count!=4&&count!=5)||(selected!=0&&selected!=count-1)||
+       tabs.viewControllers.firstObject!=MCDRetainedHomeContainer||tabs.viewControllers.lastObject!=MCDRetainedMineContainer||
+       MCDFirstTabRoot(MCDRetainedHomeContainer)!=MCDRetainedHomeRoot||
+       MCDFirstTabRoot(MCDRetainedMineContainer)!=MCDRetainedMineRoot)return NO;
+    UIViewController *expected=selected==0?MCDRetainedHomeRoot:MCDRetainedMineRoot;
+    return expected&&MCDTop(w.rootViewController)==expected&&!MCDSensitiveController(expected);
 }
 static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
     UITabBarController *tabs=MCDSafeEndpointRoot(w,top);
     UIViewController *homeContainer=tabs.viewControllers.firstObject,*mineContainer=tabs.viewControllers.lastObject;
     UIViewController *home=MCDFirstTabRoot(homeContainer),*mine=MCDFirstTabRoot(mineContainer);
     if(!tabs||!home||!mine||home==mine||(top!=home&&top!=mine)){
+        if(MCDRetainedTransitionIdentity(w)){MCDLogRecord(@"root_hold_transition",top,1,0,0,YES);return NO;}
+        MCDLogRecord(@"root_clear_reason",top,1,tabs!=nil,0,NO);
         MCDClearRetainedRootEffects();return NO;
     }
     if(tabs!=MCDRetainedTabRoots||home!=MCDRetainedHomeRoot||mine!=MCDRetainedMineRoot||
        homeContainer!=MCDRetainedHomeContainer||mineContainer!=MCDRetainedMineContainer){
-        MCDClearRetainedRootEffects();
+        // A first, verified pre-display role can already be owned before
+        // the selected root is registered. Do not clear this exact cohort.
+        BOOL first=!MCDRetainedTabRoots&&MCDEarlyTabs==tabs&&MCDEarlyHomeRoot==home&&MCDEarlyMineRoot==mine&&
+            (!MCDMarketingCell||MCDInside(MCDMarketingCell,home.viewIfLoaded))&&
+            (!MCDSkinPairHost||MCDInside(MCDSkinPairHost,home.viewIfLoaded))&&!MCDMyDelegate;
+        if(!first){MCDLogRecord(@"root_clear_reason",top,2,0,0,NO);MCDClearRetainedRootEffects();}
+        else MCDLogRecord(@"root_adopt_early",top,0,0,0,NO);
         MCDRetainedTabRoots=tabs;MCDRetainedHomeRoot=home;MCDRetainedMineRoot=mine;MCDRetainedHomeContainer=homeContainer;MCDRetainedMineContainer=mineContainer;
     }
     // If app recycles the actual resources elsewhere, undo only our own
@@ -1632,19 +2886,18 @@ static BOOL MCDRetainEndpointRoots(UIWindow *w,UIViewController *top){
         if(!owned){MCDVisualRestore(v);[MCDMyHidden removeObjectForKey:v];}
     }
     if(MCDPairExpanded&&!MCDInside(MCDPairExpanded,mine.viewIfLoaded))MCDRestoreMyPair();
-    if(MCDBadgePreview&&!MCDInside(MCDBadgePreview,mine.viewIfLoaded))MCDRestoreBadgePreview();
+    if(WideCards&&!MCDInside(WideCards.firstObject,mine.viewIfLoaded))WideRestore();
     return YES;
 }
 // V25: the known root controllers get a narrow post-native-layout hook.
 // It runs before the next frame, never replaces the root or touches a
 // business page. The timer remains a conservative recovery path. The guard
 // forbids recursive layout and all table structural/height changes here.
-static BOOL MCDRootLayoutBusy=NO;
-static NSMutableSet<NSValue *> *MCDRootLayoutIMPs;
+static NSMutableSet<NSValue *> *MCDRootLayoutIMPs,*MCDRootAppearIMPs;
 static void MCDMarkEndpointDirty(UIViewController *root){
     if(!NSThread.isMainThread||!root||MCDDirtyFlushing||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    unsigned bit=(root==MCDRetainedHomeRoot&&(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled))?MCDDirtyHome:
+    unsigned bit=(root==MCDRetainedHomeRoot&&(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled))?MCDDirtyHome:
        (root==MCDRetainedMineRoot&&MCDMyEnabled.count)?MCDDirtyMine:0;
     if(bit){MCDDirtyMask|=bit;MCDDirtyEvents++;}
 }
@@ -1661,7 +2914,17 @@ static void MCDMarkScopedDirty(UITableView *table,BOOL reload){
         }
     }else if(table==MCDMyDelegate.table&&MCDMyDelegate.mineRoot==MCDRetainedMineRoot&&
        MCDRetainedMineRoot&&MCDInside(table,MCDRetainedMineRoot.viewIfLoaded)){
-        if(reload||MCDMyDelegate.invalid||![MCDMyDelegate validIdentity:table]){
+        if(reload||MCDMyDelegate.invalid||![MCDMyDelegate validIdentity:table]||
+           MCDMineObservationActive){
+            if(reload)MCDReloadEvents++;MCDMarkEndpointDirty(MCDRetainedMineRoot);
+        }
+    }else if(table==MCDMineScopedTable&&MCDRetainedMineRoot&&
+       MCDInside(table,MCDRetainedMineRoot.viewIfLoaded)){
+        // Observed before/without the proxy: layout arrival during the
+        // bounded first-entry window wakes the outer stable pass once per
+        // run-loop turn (dirty bit coalesces); afterwards only reloads do.
+        if(reload||MCDMineObservationActive||
+           table.dataSource!=MCDMineScopedSource||table.delegate!=MCDMineScopedDelegate){
             if(reload)MCDReloadEvents++;MCDMarkEndpointDirty(MCDRetainedMineRoot);
         }
     }
@@ -1677,7 +2940,7 @@ static void MCDFlushDirtyRoots(void){
     unsigned selected=mcd_dirty_endpoint(retained.viewControllers.count,retained.selectedIndex);
     if(!(selected&MCDDirtyMask))return;
     UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
-    if(!w||!top||MCDBadgeInteractionActive(w)||MCDSafeEndpointRoot(w,top)!=retained)return;
+    if(!w||!top||MCDSafeEndpointRoot(w,top)!=retained)return;
     unsigned bit=top==MCDRetainedHomeRoot?MCDDirtyHome:top==MCDRetainedMineRoot?MCDDirtyMine:0;
     if(bit!=selected)return;
     if(!bit||!(MCDDirtyMask&bit))return;
@@ -1705,15 +2968,93 @@ static void MCDFlushDirtyRoots(void){
     @try{
         if(bit==MCDDirtyHome){
             if(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled){
-                MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDObserveKnownHomeTable(top);
+                MCDReconcileHome(w,top);
             }
+            if(MCDSkinEnabled&&!MCDSkinCapturePending)MCDApplySkin(w,top);
         }else if(bit==MCDDirtyMine&&MCDMyEnabled.count)MCDApplyMy(w,top);
     }@finally{MCDDirtyFlushing=NO;}
+}
+// V34. No extra wakeups. Only stable, selected endpoints may acquire hooks.
+static unsigned MCDBindTurns,MCDBindPasses;
+static CFTimeInterval MCDBindUntil,MCDBindNext;
+static void MCDArmBinding(void){
+    MCDBindTurns=0;
+    if(!MCDPreferencesLoaded||!(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDMyEnabled.count||
+       MCDSkinEnabled||MCDTwoTabEnabled||MCDStandaloneEnabled)||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    MCDBindTurns=96;MCDBindPasses=4;MCDBindNext=0;MCDBindUntil=CACurrentMediaTime()+2.0;
+}
+static void MCDObserveRootLayout(UIViewController *root);
+static void MCDPrimeTabs(UIWindow *w,UIViewController *top){
+    if(!(MCDTwoTabEnabled||MCDStandaloneEnabled)||!MCDSafeEndpointRoot(w,top)||MCDStandalonePending)return;
+    if(MCDStandaloneEnabled&&MCDStandaloneContext(w,top)){
+        MCDColdMark(&MCDColdTabs);
+        if(!MCDStandaloneApplying)MCDDiagMark(MCD_DIAG_TABS,MCD_DIAG_CLICKABLE);
+        return;
+    }
+    if(MCDStandaloneApplying)return;
+    NSArray<NSArray<UIView *> *> *row=MCDActiveRow(w,top);
+    // The native row must pass its existing full model and hit validation.
+    if(!row)return;
+    if(MCDTwoTabEnabled&&!MCDPreviewRow)MCDApplyTwoTabs(w,top,row);
+    if(MCDTwoTabEnabled&&MCDPreviewValid(w,top))MCDColdMark(&MCDColdTabs);
+    if(MCDStandaloneEnabled&&!MCDStandalonePanel&&!MCDStandaloneOwnsHidden&&!MCDStandaloneFailed&&MCDEntryContext(w,top))
+        MCDApplyStandalone(w,top);
+}
+static void MCDPrimeBinding(void){
+    if(!MCDBindTurns)return;
+    --MCDBindTurns;
+    CFTimeInterval now=CACurrentMediaTime();
+    if(now>=MCDBindUntil||!MCDBindPasses){MCDBindTurns=0;return;}
+    if(now<MCDBindNext||MCDDirtyFlushing||MCDRootLayoutBusy||MCDUpdatingHeights||
+       MCDHomeEarlyBusy||MCDGuardBusy||MCDArmed||MCDKeyboard||MCDMenuPending||
+       MCDSettings.presentingViewController||MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
+       MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
+    UIWindow *w=MCDActiveWindow();
+    UIViewController *top=MCDDiagnosticPresenter(w);
+    UITabBarController *tabs=MCDSafeEndpointRoot(w,top);
+    if(!tabs&&MCDEarlyTabs&&MCDEarlyWindow==w){
+        // Real tab model already weak-registered but a modal/transition is
+        // covering it: do not burn the finite prime budget or the
+        // observation window; the 2s arm deadline still bounds this.
+        MCDBindTurns=96;return;
+    }
+    if(!tabs||!MCDLive(top.viewIfLoaded,w))return;
+    BOOL home=tabs.selectedIndex==0;
+    BOOL visual=home?(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled):MCDMyEnabled.count>0;
+    BOOL navigation=MCDTwoTabEnabled||MCDStandaloneEnabled;
+    if(!visual&&!navigation)return;
+    // Leave teardown of a changed model to the normal binding path.
+    if(MCDRetainedTabRoots&&(tabs!=MCDRetainedTabRoots||
+       tabs.viewControllers.firstObject!=MCDRetainedHomeContainer||
+       tabs.viewControllers.lastObject!=MCDRetainedMineContainer||
+       MCDFirstTabRoot(MCDRetainedHomeContainer)!=MCDRetainedHomeRoot||
+       MCDFirstTabRoot(MCDRetainedMineContainer)!=MCDRetainedMineRoot))return;
+    --MCDBindPasses;MCDBindNext=now+0.06;
+    BOOL visualReady=visual;
+    if(!home&&visual){
+        NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
+        MCDMyTables(top.viewIfLoaded,w,tables,0,&budget);
+        visualReady=budget&&tables.count==1&&MCDCanRelayout(tables.firstObject);
+        if(!visualReady&&!navigation)return;
+    }
+    MCDDirtyFlushing=YES;
+    @try{
+        if(!MCDRetainedTabRoots&&!MCDRetainEndpointRoots(w,top))return;
+        MCDObserveRootLayout(MCDRetainedHomeRoot);
+        MCDObserveRootLayout(MCDRetainedMineRoot);
+    }@finally{MCDDirtyFlushing=NO;}
+    MCDColdMark(&MCDColdRoot);
+    MCDObservationMaybeStart(w,top);
+    // Never terminate the finite cold-start budget merely because one table
+    // is observed: the skin/standalone/native row can arrive later.
+    if(visualReady)MCDMarkEndpointDirty(top);
+    if(navigation)MCDPrimeTabs(w,top);
 }
 static void MCDStartDirtyObserver(void){
     if(MCDDirtyObserver)return;
     MCDDirtyObserver=CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault,kCFRunLoopBeforeWaiting,true,0,
-        ^(__unused CFRunLoopObserverRef observer,__unused CFRunLoopActivity activity){MCDFlushDirtyRoots();});
+        ^(__unused CFRunLoopObserverRef observer,__unused CFRunLoopActivity activity){MCDPrimeBinding();MCDFlushDirtyRoots();});
     if(MCDDirtyObserver)CFRunLoopAddObserver(CFRunLoopGetMain(),MCDDirtyObserver,kCFRunLoopCommonModes);
 }
 static void MCDPreDisplayRoot(UIViewController *root){
@@ -1721,28 +3062,65 @@ static void MCDPreDisplayRoot(UIViewController *root){
        MCDSettings.presentingViewController||MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
        UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning())return;
-    UIWindow *w=MCDActiveWindow();UIViewController *top=MCDDiagnosticPresenter(w);
-    if(!w||root.viewIfLoaded.window!=w||(top&&top!=root)||
+    UIWindow *w=MCDActiveWindow();
+    MCDPresenterReason reason=MCD_PRESENTER_READY;
+    UIViewController *top=MCDDiagnosticPresenterWithReason(w,&reason);
+    // V50: presenter nil is not safe. Only READY, or a plain tab transition
+    // on this explicitly verified selected root, may receive visual work;
+    // modal/alert/keyboard/background receive none.
+    BOOL visual=top==root||(mcd_presenter_visual_allowed(reason,YES,MCDSensitiveController(root))&&
+                           MCDTop(w.rootViewController)==root);
+    if(!w||root.viewIfLoaded.window!=w||!visual||
        (root.navigationController&&root.navigationController.topViewController!=root)||
-       !MCDSafeEndpointRoot(w,root)||MCDBadgeInteractionActive(w))return;
+       !MCDSafeEndpointRoot(w,root))return;
+    MCDObservationMaybeStart(w,root);
     if(root==MCDRetainedHomeRoot){
-        MCDApplyHome(w,root);MCDApplyShortcuts(w,root);
+        MCDObserveColdHomeTable(w,root);
+        MCDHomeEarlyPass(MCDHomeScopedTable);
+        if(!MCDEarlyHome.count){MCDApplyHome(w,root);MCDApplyShortcuts(w,root);}
+        if(MCDSkinEnabled&&!MCDSkinCapturePending)MCDApplySkin(w,root);
     }else if(root==MCDRetainedMineRoot&&MCDMyEnabled.count){
-        NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
-        MCDMyTables(root.viewIfLoaded,w,tables,0,&budget);
-        if(!budget||tables.count!=1)return;
-        UITableView *table=tables.firstObject;
+        MCDObserveMineTable(w,root,nil);
+        UITableView *table=MCDMineScopedTable;
+        if(!table){
+            NSMutableArray<UITableView *> *tables=[NSMutableArray array];NSUInteger budget=3000;
+            MCDMyTables(root.viewIfLoaded,w,tables,0,&budget);
+            if(!budget||tables.count!=1)return;
+            table=tables.firstObject;
+        }
+        MCDMineLayoutReview(table);
         for(UITableViewCell *cell in table.visibleCells){
             NSIndexPath *path=[table indexPathForCell:cell];
             if(path)MCDPreDisplayMyCell(w,table,cell,path);
         }
     }
 }
+static void MCDObserveRootAppearance(Class cls){
+    SEL sel=@selector(viewWillAppear:);Method method=class_getInstanceMethod(cls,sel);
+    if(!method||method_getNumberOfArguments(method)!=3)return;
+    char ret[8]={0},arg[8]={0};method_getReturnType(method,ret,sizeof(ret));method_getArgumentType(method,2,arg,sizeof(arg));
+    if(ret[0]!='v'||(arg[0]!='B'&&arg[0]!='c'))return;
+    IMP raw=method_getImplementation(method);if(!raw)return;
+    if(!MCDRootAppearIMPs)MCDRootAppearIMPs=[NSMutableSet set];
+    if([MCDRootAppearIMPs containsObject:[NSValue valueWithPointer:(const void *)raw]])return;
+    void(*original)(id,SEL,BOOL)=(void(*)(id,SEL,BOOL))raw;
+    IMP hook=imp_implementationWithBlock(^(UIViewController *controller,BOOL animated){
+        if(MCDRootLayoutBusy||(controller!=MCDRetainedHomeRoot&&controller!=MCDRetainedMineRoot)){
+            original(controller,sel,animated);return;
+        }
+        MCDRootLayoutBusy=YES;
+        @try{original(controller,sel,animated);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);}
+        @finally{MCDRootLayoutBusy=NO;}
+    });
+    if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(method)))method_setImplementation(method,hook);
+    [MCDRootAppearIMPs addObject:[NSValue valueWithPointer:(const void *)hook]];
+}
 static void MCDObserveRootLayout(UIViewController *root){
     if(!root)return;Class cls=object_getClass(root);
     const char *image=class_getImageName(cls);
     NSString *appPrefix=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
     if(!image||![[NSString stringWithUTF8String:image] hasPrefix:appPrefix])return;
+    MCDObserveRootAppearance(cls);
     SEL sel=@selector(viewDidLayoutSubviews);
     Method method=class_getInstanceMethod(cls,sel);
     if(!method||method_getNumberOfArguments(method)!=2)return;
@@ -1759,30 +3137,110 @@ static void MCDObserveRootLayout(UIViewController *root){
             original(controller,sel);return;
         }
         MCDRootLayoutBusy=YES;
-        @try{original(controller,sel);MCDPreDisplayRoot(controller);MCDMarkEndpointDirty(controller);}
+        @try{
+            original(controller,sel);
+            MCDDiagMark(controller==MCDRetainedHomeRoot?MCD_DIAG_HOME:MCD_DIAG_MINE,MCD_DIAG_LAYOUT);
+            // Avoid destructive path checks mid-layout only if every enabled
+            // home view is still owned and matches its exact visible shape.
+            if(!MCDGuardVisualPass(controller,nil))MCDPreDisplayRoot(controller);
+            else if(controller==MCDRetainedHomeRoot)MCDSkinApplyContrast(controller.viewIfLoaded.window,controller);
+            MCDMarkEndpointDirty(controller);
+        }
         @finally{MCDRootLayoutBusy=NO;}
     });
     if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(method)))method_setImplementation(method,hook);
     [MCDRootLayoutIMPs addObject:[NSValue valueWithPointer:(const void *)hook]];
 }
+static BOOL MCDTargetVisualBusy;
+static BOOL MCDTargetVisualContext(UIView *v,UIWindow **window,UIViewController **root){
+    UIWindow *w=v.window;UIViewController *home=MCDRetainedHomeRoot?:MCDEarlyHomeRoot;
+    if(!w||!home||w!=MCDActiveWindow()||MCDMenuPending||MCDSettings.presentingViewController||
+       !MCDInside(v,home.viewIfLoaded)||MCDTop(w.rootViewController)!=home||
+       !MCDSafeEndpointRoot(w,home)||MCDTabs(home).selectedIndex!=0)return NO;
+    *window=w;*root=home;return YES;
+}
+static void MCDTargetVisualPass(UIView *v,BOOL marketing){
+    if(!NSThread.isMainThread||MCDTargetVisualBusy||MCDUpdatingHeights)return;
+    UIWindow *w=nil;UIViewController *root=nil;
+    if(!MCDTargetVisualContext(v,&w,&root)){
+        MCDLogRecord(@"target_context_skip",v,marketing,v.window!=nil,UIApplication.sharedApplication.applicationState,YES);return;
+    }
+    MCDTargetVisualBusy=YES;
+    @try{
+        if(marketing&&MCDMarketingEnabled)MCDLockKnownMarketing(w,root,(UITableViewCell *)v);
+        else if(!marketing&&MCDSkinEnabled&&!MCDSkinCapturePending&&!MCDRootLayoutBusy){
+            BOOL stable=MCDSkinCanRetainRoot(root)&&MCDSkinPairLayer.superlayer==v.layer;
+            if(stable)for(CALayer *layer in v.layer.sublayers)
+                if(layer!=MCDSkinPairLayer&&layer.zPosition>=MCDSkinPairLayer.zPosition){stable=NO;break;}
+            if(!stable)MCDApplySkin(w,root);
+        }
+    }@finally{MCDTargetVisualBusy=NO;}
+}
+static void MCDInstallVisualTargetHook(NSString *name,Class base,SEL sel,BOOL marketing){
+    Class cls=MCDExactAppClass(name,base);if(!cls)return;
+    Method m=class_getInstanceMethod(cls,sel);
+    if(!m||method_getNumberOfArguments(m)!=2)return;
+    char result[8]={0};method_getReturnType(m,result,sizeof(result));if(result[0]!='v')return;
+    static NSMutableSet<NSString *> *installed;
+    if(!installed)installed=[NSMutableSet set];
+    NSString *key=[NSString stringWithFormat:@"%@:%@",name,NSStringFromSelector(sel)];
+    if([installed containsObject:key])return;
+    IMP raw=method_getImplementation(m);if(!raw)return;
+    void(*original)(id,SEL)=(void(*)(id,SEL))raw;
+    IMP hook=imp_implementationWithBlock(^(UIView *v){
+        original(v,sel);
+        if(object_getClass(v)==cls)MCDTargetVisualPass(v,marketing);
+    });
+    if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(m))){
+        Method own=class_getInstanceMethod(cls,sel);
+        if(!own){imp_removeBlock(hook);return;}
+        method_setImplementation(own,hook);
+    }
+    [installed addObject:key];
+}
+static void MCDInstallVisualTargets(void){
+    // This hook is only on the proved app Home controller. It queues the
+    // early window check even when the initial view has not become active.
+    if(MCDMarketingEnabled||MCDShortcutsEnabled||MCDYellowEnabled||MCDSkinEnabled){
+        Class cls=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class);
+        SEL sel=@selector(viewWillAppear:);static BOOL installed=NO;
+        Method m=cls?class_getInstanceMethod(cls,sel):NULL;
+        if(!installed&&m&&method_getNumberOfArguments(m)==3){
+            char ret[8]={0},arg[8]={0};method_getReturnType(m,ret,sizeof(ret));method_getArgumentType(m,2,arg,sizeof(arg));
+            IMP raw=method_getImplementation(m);
+            if(raw&&ret[0]=='v'&&(arg[0]=='B'||arg[0]=='c')){
+                void(*original)(id,SEL,BOOL)=(void(*)(id,SEL,BOOL))raw;
+                IMP hook=imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){
+                    original(vc,sel,animated);
+                    if(object_getClass(vc)==cls&&NSThread.isMainThread)MCDEarlyRegisterScenes();
+                });
+                if(!class_addMethod(cls,sel,hook,method_getTypeEncoding(m)))method_setImplementation(class_getInstanceMethod(cls,sel),hook);
+                installed=YES;
+            }
+        }
+    }
+    if(MCDMarketingEnabled){
+        MCDInstallVisualTargetHook(@"MCDHomeCalendarAndStoreCell",UITableViewCell.class,@selector(layoutSubviews),YES);
+        MCDInstallVisualTargetHook(@"MCDHomeCalendarAndStoreCell",UITableViewCell.class,@selector(didMoveToWindow),YES);
+    }
+    if(MCDSkinEnabled)MCDInstallVisualTargetHook(@"MCDTwoBigItemView",UIView.class,@selector(layoutSubviews),NO);
+}
+#include "MCDPresentation.inc"
 static void MCDRefreshBinding(void) {
     // App switcher snapshot retains the current UI; never mutate it inactive.
     if(UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    MCDBadgeObserveAccountBoundary();
     if(MCDSettings.presentingViewController || MCDSettings.isBeingPresented || MCDSettings.isBeingDismissed || MCDMenuPending)return;
     // Do not detach a live recognizer or move its view during a recognized long press.
     if(MCDMinePress.state==UIGestureRecognizerStateBegan||MCDMinePress.state==UIGestureRecognizerStateChanged)return;
     UIWindow *w=MCDActiveWindow(); UIViewController *top=MCDDiagnosticPresenter(w);
-    // Respect an ongoing badge carousel gesture, including UIKit's
-    // transient layout while scrolling. Never rebuild its parent mid-swipe.
-    if(MCDBadgeInteractionActive(w)&&(!top||(!MCDSensitiveController(top)&&MCDIsMine(top))))return;
+    if(top)MCDStandaloneResumeAttempts();
     MCDStandaloneFlushPending(w,top);
     if(!MCDStandaloneEnabled)MCDRestoreStandalone();
-    if(top){MCDBadgeHarvest(w,top);MCDBadgeNetContinue();}
     if(top && MCDIsMine(top))
         for(UITableView *pending in MCDPendingHeightTables.allObjects)if(MCDInside(pending,top.viewIfLoaded))MCDFlushHeightRestore(pending);
     if(!top&&!MCDArmed&&!MCDKeyboard&&w&&!UIAccessibilityIsVoiceOverRunning()&&!UIAccessibilityIsSwitchControlRunning()){MCDRemoveRecovery();return;}
     if(MCDArmed||!top||MCDSensitiveController(top)||UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()){
+        MCDLogRecord(@"root_clear_reason",top,4,MCDArmed,top?MCDSensitiveController(top):0,NO);
         MCDClearRetainedRootEffects(); MCDRestoreTabs(); MCDRestoreSkin(); MCDRestoreStandalone();
         MCDDetachMine();MCDRemoveRecovery();return;
     }
@@ -1798,6 +3256,8 @@ static void MCDRefreshBinding(void) {
         (MCDStandalonePanel&&MCDStandaloneApplying&&MCDStandaloneSafeRoot(w,top));
     if(!safeRoot){
         MCDModuleContextFinding=@"等待安全的首页/我的根页面";
+        if(MCDRetainedTransitionIdentity(w)){MCDLogRecord(@"root_hold_transition",top,2,0,0,YES);return;}
+        MCDLogRecord(@"root_clear_reason",top,3,0,0,NO);
         MCDClearRetainedRootEffects();MCDRestoreTabs();MCDRestoreSkin();MCDRestoreStandalone();
         MCDDetachMine();if(!MCDEntryTarget)MCDEntryTarget=[MCDLab12Entry new];MCDRefreshRecovery(w,top,nil);return;
     }
@@ -1829,14 +3289,21 @@ static void MCDRefreshBinding(void) {
         MCDModuleContextFinding=@"首页/我的根页面已识别；功能独立匹配";
         BOOL retained=MCDRetainEndpointRoots(w,top);
         if(retained){
+            MCDColdMark(&MCDColdRoot);
+            MCDFrameProbeMaybeStart(top);
             MCDObserveRootLayout(MCDRetainedHomeRoot);MCDObserveRootLayout(MCDRetainedMineRoot);
+            MCDObservationMaybeStart(w,top);
             // Never restore the other, verified offscreen root just because
             // the person taps a neighboring endpoint. On actual root change
             // or suspect identity, original behavior restores it.
-            if(top==MCDRetainedHomeRoot){MCDApplyHome(w,top);MCDApplyShortcuts(w,top);MCDObserveKnownHomeTable(top);}
+            if(top==MCDRetainedHomeRoot){MCDMineShieldDrop(2);MCDReconcileHome(w,top);}
             else if(top==MCDRetainedMineRoot)MCDApplyMy(w,top);
         }
-        MCDApplySkin(w,top);
+        // A verified Home-to-Mine switch must not remove the retained
+        // home skin. Real root replacement/unsafe pages still restore.
+        if((retained||MCDRetainedTransitionIdentity(w))&&top==MCDRetainedMineRoot&&MCDSkinCanvasIdentity(MCDRetainedHomeRoot)){
+            MCDLogRecord(@"skin_hold_offscreen",MCDSkinPairHost,MCDSkinPairLayer.superlayer!=nil,MCDSkinCanRetainRoot(MCDRetainedHomeRoot),0,YES);
+        }else MCDApplySkin(w,top);
         if(MCDTabs(top).selectedIndex==0){
             MCDHomeStatus=[NSString stringWithFormat:@"快捷入口：%@；营销区：%@；黄色点餐条：%@",
                 MCDShortcutsApplied?@"已隐藏":(MCDShortcutsEnabled?@"等待匹配":@"关闭"),
@@ -1857,10 +3324,12 @@ static void MCDRefreshBinding(void) {
         MCDMinePress.delaysTouchesBegan=NO;MCDMinePress.delaysTouchesEnded=NO;MCDMinePress.cancelsTouchesInView=YES;
         [mine addGestureRecognizer:MCDMinePress];
     }
+    if(MCDStandaloneContext(w,top)||(MCDTwoTabEnabled&&MCDPreviewValid(w,top)))MCDColdMark(&MCDColdTabs);
     MCDRefreshRecovery(w,top,mine);
 }
 static void MCDStartBinding(void) {
-    MCDLoadPreferences();MCDStartDirtyObserver();
+    MCDLoadPreferences();MCDEarlyRegisterScenes();MCDInstallVisualTargets();MCDObservationArm();
+    MCDStartDirtyObserver();MCDArmBinding();MCDStandaloneResumeAttempts();
     if (!MCDBindingTimer) {
         MCDBindingTimer=[NSTimer timerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *timer){ MCDRefreshBinding(); }];
         [[NSRunLoop mainRunLoop] addTimer:MCDBindingTimer forMode:NSRunLoopCommonModes];
@@ -1874,32 +3343,64 @@ __attribute__((constructor)) static void MCDStart(void) {
         NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
         if (![bundle isEqualToString:@MCD_TARGET_BUNDLE_ID] || ![version isEqualToString:@MCD_TARGET_VERSION] ||
             ![build isEqualToString:@MCD_TARGET_BUILD]) return;
+        MCDLogLoadEarly();
         id adPrefs=[NSUserDefaults.standardUserDefaults objectForKey:MCDPreferenceKey];
         NSDictionary *prefs=[adPrefs isKindOfClass:NSDictionary.class]?adPrefs:@{};
         MCDAdLoad(prefs);
-        id my=prefs[@"my"];BOOL badge=[my isKindOfClass:NSArray.class]&&[my containsObject:@1]&&[my containsObject:@2]&&![my containsObject:@0]&&MCDPreferenceFlag(prefs,@"badgeShowcase");
-        MCDBadgeNetSetEnabled(badge);MCDAdInstall();
+        MCDAdInstall();
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSFileManager *fm=NSFileManager.defaultManager;
-            for (NSString *name in [fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil]) {
-                NSString *prefix=@"MCD-UI-Diagnostic-";
-                if (![name hasPrefix:prefix] || ![name hasSuffix:@".json"] || name.length!=prefix.length+36+5) continue;
-                NSString *uuid=[name substringWithRange:NSMakeRange(prefix.length,36)];
-                if ([[NSUUID alloc] initWithUUIDString:uuid])
-                    [fm removeItemAtPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name] error:nil];
-            }
+            MCDColdStarted=CACurrentMediaTime();
+            MCDLoadPreferences();MCDInstallVisualTargets();
+            NSDate *startupDate=[NSDate date];
             NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+            // Early weak registration only: existing scene/window/root
+            // identities, no view loading and no visual change pre-active.
+            [center addObserverForName:UISceneWillConnectNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note){ MCDEarlyRegisterScenes(); }];
+            [center addObserverForName:UISceneDidActivateNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note){ MCDLogRecord(@"scene_active",nil,0,0,0,NO);MCDEarlyRegisterScenes(); MCDArmBinding(); }];
+            [center addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note){
+                    if([note.object isKindOfClass:UIWindow.class])MCDEarlyRegisterWindow(note.object);
+                }];
+            [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note){
+                    UIWindow *w=note.object;
+                    if([w isKindOfClass:UIWindow.class]&&w.windowLevel==UIWindowLevelNormal&&w.isKeyWindow){
+                        MCDEarlyRegisterWindow(w);
+                        MCDColdMark(&MCDColdKey);MCDArmBinding();
+                    }
+                }];
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ if(MCDSkinCapturePending)MCDSkinCaptureReady=YES; MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
+                usingBlock:^(__unused NSNotification *note){ MCDColdMark(&MCDColdActive);if(MCDSkinCapturePending)MCDSkinCaptureReady=YES; MCDStartBinding(); MCDRefreshPanel(); if([MCDSettings isKindOfClass:UINavigationController.class]) { UIViewController *controller=((UINavigationController *)MCDSettings).topViewController; if([controller isKindOfClass:MCDLab14Settings.class]) [((MCDLab14Settings *)controller).tableView reloadData]; } }];
             [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); MCDDirtyMask=0; [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
+                usingBlock:^(__unused NSNotification *note){ MCDLogRecord(@"resign",nil,0,0,0,NO);MCDColdCoverDrop(3);MCDMineShieldReset();MCDFrameProbeStop();MCDFrameProbeRoot=nil;MCDBindTurns=0; MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_BACKGROUND); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_BACKGROUND); MCDStandaloneSuspendAttempts(); ++MCDMenuGeneration; MCDMenuPending=NO; MCDRemoveRecovery(); MCDDirtyMask=0; [MCDBindingTimer invalidate]; MCDBindingTimer=nil;
                     if(MCDMyDelegate.table){if(!MCDPendingHeightTables)MCDPendingHeightTables=[NSHashTable weakObjectsHashTable];[MCDPendingHeightTables addObject:MCDMyDelegate.table];}
-                    MCDDetachMine(); MCDPanel.hidden=YES; }];
+                    MCDDetachMine(); MCDPanel.hidden=YES;MCDLogFlushAsync(); }];
             [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDRefreshBinding(); MCDPanel.hidden=YES; }];
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=YES; MCDGuardStop(); MCDObservationStopPage(MCD_DIAG_HOME,MCD_OBSERVE_STOP_MODAL); MCDObservationStopPage(MCD_DIAG_MINE,MCD_OBSERVE_STOP_MODAL); MCDStandaloneSuspendAttempts(); MCDRefreshBinding(); MCDPanel.hidden=YES; }];
             [center addObserverForName:UIKeyboardDidHideNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; MCDRefreshBinding(); MCDRefreshPanel(); }];
+                usingBlock:^(__unused NSNotification *note){ MCDKeyboard=NO; MCDStandaloneResumeAttempts(); MCDRefreshBinding(); MCDRefreshPanel(); }];
+            MCDEarlyRegisterScenes();
+            if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)MCDColdMark(&MCDColdActive);
+            if(MCDActiveWindow())MCDColdMark(&MCDColdKey);
             MCDStartBinding();
+            // Cleanup does not compete with first binding and never deletes
+            // files created/modified during this session.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+                NSFileManager *fm=NSFileManager.defaultManager;
+                for(NSString *name in [fm contentsOfDirectoryAtPath:NSTemporaryDirectory() error:nil]){
+                    NSString *prefix=@"MCD-UI-Diagnostic-";
+                    if(![name hasPrefix:prefix]||![name hasSuffix:@".json"]||name.length!=prefix.length+36+5)continue;
+                    NSString *uuid=[name substringWithRange:NSMakeRange(prefix.length,36)];
+                    if(![[NSUUID alloc] initWithUUIDString:uuid])continue;
+                    NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:name];
+                    NSDictionary *attrs=[fm attributesOfItemAtPath:path error:nil];
+                    NSDate *mtime=attrs[NSFileModificationDate];
+                    if([attrs[NSFileType] isEqual:NSFileTypeRegular]&&mtime&&[mtime compare:startupDate]==NSOrderedAscending)
+                        [fm removeItemAtPath:path error:nil];
+                }
+            });
         });
     }
 }
