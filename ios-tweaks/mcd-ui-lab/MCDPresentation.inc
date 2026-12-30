@@ -31,7 +31,7 @@ static NSInteger MCDColdReadyMask(void){
     if(MCDMarketingEnabled&&(!MCDMarketingApplied||!MCDMarketingContent.hidden))missing|=1;
     if(MCDYellowEnabled&&(!MCDYellowApplied||!MCDYellowContent.hidden))missing|=2;
     if(MCDShortcutsEnabled&&(!MCDShortcutsApplied||!MCDShortcutsContent.hidden))missing|=4;
-    if(MCDSkinEnabled&&(!MCDSkinPairLayer||!MCDSkinPairLayer.superlayer||!MCDSkinHeaderCoverValid()))missing|=8;
+    if((MCDSkinEnabled&&(!MCDSkinPairLayer||!MCDSkinPairLayer.superlayer))||((MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinHeaderCoverValid()))missing|=8;
     if(MCDStandaloneEnabled&&(!MCDStandalonePanel||MCDStandalonePending||!MCDColdTabs))missing|=16;
     else if(MCDTwoTabEnabled&&!MCDStandaloneEnabled&&!MCDPreviewRow)missing|=16;
     return missing;
@@ -66,7 +66,7 @@ static void MCDColdCoverConsider(UIWindow *w,UITabBarController *tabs,UIViewCont
        MCDTop(w.rootViewController)!=home||MCDArmed||MCDKeyboard||MCDMenuPending||MCDSkinCapturePending||
        UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()||
        UIApplication.sharedApplication.applicationState==UIApplicationStateBackground||
-       !(MCDMarketingEnabled||MCDYellowEnabled||MCDShortcutsEnabled||MCDSkinEnabled||MCDTwoTabEnabled||MCDStandaloneEnabled))return;
+       !(MCDMarketingEnabled||MCDYellowEnabled||MCDShortcutsEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled||MCDTwoTabEnabled||MCDStandaloneEnabled))return;
     MCDLab55Surface *cover=[[MCDLab55Surface alloc] initWithFrame:w.bounds];
     cover.backgroundColor=UIColor.whiteColor;cover.opaque=YES;cover.accessibilityElementsHidden=YES;
     cover.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;

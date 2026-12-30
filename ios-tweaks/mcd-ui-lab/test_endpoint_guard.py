@@ -317,7 +317,7 @@ for section, items in groups:
     ids=[int(n) for n in re.findall(r"@(\d+)",items)]
     assert len(ids)==len(set(ids))
     switchids.extend(ids)
-assert sorted(switchids)==sorted([1,2,3,4,8,9,20,21,22,200]+list(range(100,104))+[117])
+assert sorted(switchids)==sorted([1,2,3,4,8,9,10,20,21,22,200]+list(range(100,104))+[117])
 services=re.search(r"self.servicesExpanded\?@\[([^\]]+)\]:@\[@208\]",mapping)
 assert services and [int(n) for n in re.findall(r"@(\d+)",services.group(1))]==[208]+list(range(104,117))
 assert "self.servicesExpanded=!self.servicesExpanded" in settings
@@ -391,7 +391,7 @@ assert "MCDSkinFeatherJoin(cg,base,size,half,k,scale)" in dress
 ret=skin.split("static BOOL MCDSkinCanvasIdentity(",1)[1].split("\n}",1)[0]
 ordered(ret,"MCDSkinEnabled","MCDSkinCapturePending","MCDInside(host,view)","MCDInside(MCDSkinHeader,view)",
         "MCDSkinPairLayer.superlayer!=host.layer","MCDSkinOriginals.keyEnumerator.allObjects","MCDInside(target,view)")
-assert "if((retained||MCDRetainedTransitionIdentity(w))&&top==MCDRetainedMineRoot&&MCDSkinCanvasIdentity(MCDRetainedHomeRoot))" in main
+assert "if((retained||MCDRetainedTransitionIdentity(w))&&top==MCDRetainedMineRoot&&(MCDSkinCanvasIdentity(MCDRetainedHomeRoot)||MCDClassicHeaderIdentity(MCDRetainedHomeRoot)))" in main
 clear=main.split("static void MCDClearRetainedRootEffects(void){",1)[1].split("\n}",1)[0]
 assert "MCDRestoreSkin();" in clear
 pre=main.split("static void MCDPreDisplayMyCell(UIWindow *w,UITableView *table,UITableViewCell *cell,NSIndexPath *path){",1)[1].split("\n}",1)[0]
@@ -417,7 +417,7 @@ ordered(hold,"MCDSkinCanvasIdentity(root)","MCDSkinPaneGeometryCurrent(host)",
         "if(!MCDSkinPairLayer.superlayer)","if(!isfinite(highest)||highest>1000)return NO",
         "setDisableActions:YES","[host.layer addSublayer:MCDSkinPairLayer]",
         "return MCDSkinPairLayer.superlayer==host.layer")
-ordered(apply,"if(!MCDSkinEnabled){MCDRestoreSkin();return;}","if(!tabs||tabs.selectedIndex!=0)",
+ordered(apply,"if(!MCDSkinEnabled){if(MCDClassicHeaderEnabled){MCDApplyClassicHeaderOnly(w,top);return;}MCDRestoreSkin();return;}","if(!tabs||tabs.selectedIndex!=0)",
         "MCDSkinHoldOwnedPair(top)","MCDRestoreSkin();return;","MCDSkinTargets(w,top)",
         "if(!targets)","MCDSkinHoldOwnedPair(top)","MCDRestoreSkin();")
 # Decode the actual embedded PNGs with the standard library. Test the
@@ -607,7 +607,7 @@ print("V49 finite independent binding, partial-card negatives, root-only early l
 # observation window per page, presenter-reason gates, single-flight glass
 # ready submission, per-page anonymous diagnostics. No full-page mask, no
 # guessed hiding, no account/order/payment/network-path changes.
-assert "麦当劳 UI 实验 57" in settings and "MCDDiagStatus()" in settings
+assert "麦当劳 UI 实验 58" in settings and "MCDDiagStatus()" in settings
 # Early registration is weak-only and never loads a view.
 early = main.split("static void MCDEarlyRegisterWindow(",1)[1].split("\n}",1)[0]
 for tok in (".view;", ".view)", "viewIfLoaded", "loadView", "layoutIfNeeded", "hidden=", "presentViewController"):
@@ -796,9 +796,16 @@ ordered(eligible,"kind==17","MCDMineVisualContext","MCDMyCouponShape","MCDVisual
 assert 'mine_coupon_predisplay' in main
 print("V56 exact header exclusion, body-only snapshot, reload-safe cached viewport and early coupon proof passed")
 
-# V57: contrast changes limited to the exact verified embedded light skin.
+# V58: independent classic header, exact owned controls and synchronous normalization.
 contrast=skin.split('static void MCDSkinApplyContrast(',1)[1].split('\n}',1)[0]
-assert all(t in contrast for t in ('MCDSkinUseWholeArt','MCDSkinHeaderCoverValid','MCDSafeEndpointRoot','MCDHomePageViewController','UIStatusBarStyleDarkContent','MCDTop(window.rootViewController)==vc','MCDSkinHeaderLabels','MCDSkinRestoreText'))
+assert all(t in contrast for t in ('MCDSkinContrastEnabled','MCDSkinHeaderCoverValid','MCDSafeEndpointRoot','MCDHomePageViewController','UIStatusBarStyleDarkContent','MCDTop(window.rootViewController)==vc','MCDSkinHeaderLabels','MCD58Release','MCD58Coin'))
 assert 'MCDSkinRestoreContrast();' in skin.split('static void MCDRestoreSkinHeader(void){',1)[1].split('\n}',1)[0]
 assert 'MCDSkinApplyContrast(w,top);' in skin
-print('V57 light skin header contrast and scoped status bar guard passed')
+assert 'MCDClassicHeaderEnabled=MCDPreferenceFlag(d,@"classicHeader")' in settings
+assert 'MCDApplyClassicHeaderOnly(w,top)' in skin
+assert 'objc_allocateClassPair(base' in skin and 'object_setClass(v,scoped)' in skin and 'object_setClass(v,s.originalClass)' in skin
+assert 'origColor(v,tc,MCDSkinDarkText())' in skin and 'MCD58DarkAttributed(value)' in skin
+assert 'UIImageRenderingModeAlwaysTemplate' in skin and 'matches.count==1?matches.firstObject:nil' in skin
+assert 'MCDClassicYellowAsset(header.image)' in skin and 'CGRectOffset(MCDSkinHeaderCover.bounds,-16.0' in skin
+assert 'if(i==2&&MCDClassicHeaderEnabled)continue;' in skin
+print('V58 independent header, actual native yellow artwork offset, exact instance style interception and adjacent coin identity passed')

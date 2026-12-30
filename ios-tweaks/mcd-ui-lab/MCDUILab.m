@@ -2897,7 +2897,7 @@ static NSMutableSet<NSValue *> *MCDRootLayoutIMPs,*MCDRootAppearIMPs;
 static void MCDMarkEndpointDirty(UIViewController *root){
     if(!NSThread.isMainThread||!root||MCDDirtyFlushing||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
-    unsigned bit=(root==MCDRetainedHomeRoot&&(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled))?MCDDirtyHome:
+    unsigned bit=(root==MCDRetainedHomeRoot&&(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled))?MCDDirtyHome:
        (root==MCDRetainedMineRoot&&MCDMyEnabled.count)?MCDDirtyMine:0;
     if(bit){MCDDirtyMask|=bit;MCDDirtyEvents++;}
 }
@@ -2970,7 +2970,7 @@ static void MCDFlushDirtyRoots(void){
             if(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled){
                 MCDReconcileHome(w,top);
             }
-            if(MCDSkinEnabled&&!MCDSkinCapturePending)MCDApplySkin(w,top);
+            if((MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinCapturePending)MCDApplySkin(w,top);
         }else if(bit==MCDDirtyMine&&MCDMyEnabled.count)MCDApplyMy(w,top);
     }@finally{MCDDirtyFlushing=NO;}
 }
@@ -2980,7 +2980,7 @@ static CFTimeInterval MCDBindUntil,MCDBindNext;
 static void MCDArmBinding(void){
     MCDBindTurns=0;
     if(!MCDPreferencesLoaded||!(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDMyEnabled.count||
-       MCDSkinEnabled||MCDTwoTabEnabled||MCDStandaloneEnabled)||
+       MCDSkinEnabled||MCDClassicHeaderEnabled||MCDTwoTabEnabled||MCDStandaloneEnabled)||
        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
     MCDBindTurns=96;MCDBindPasses=4;MCDBindNext=0;MCDBindUntil=CACurrentMediaTime()+2.0;
 }
@@ -3021,7 +3021,7 @@ static void MCDPrimeBinding(void){
     }
     if(!tabs||!MCDLive(top.viewIfLoaded,w))return;
     BOOL home=tabs.selectedIndex==0;
-    BOOL visual=home?(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled):MCDMyEnabled.count>0;
+    BOOL visual=home?(MCDShortcutsEnabled||MCDMarketingEnabled||MCDYellowEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled):MCDMyEnabled.count>0;
     BOOL navigation=MCDTwoTabEnabled||MCDStandaloneEnabled;
     if(!visual&&!navigation)return;
     // Leave teardown of a changed model to the normal binding path.
@@ -3078,7 +3078,7 @@ static void MCDPreDisplayRoot(UIViewController *root){
         MCDObserveColdHomeTable(w,root);
         MCDHomeEarlyPass(MCDHomeScopedTable);
         if(!MCDEarlyHome.count){MCDApplyHome(w,root);MCDApplyShortcuts(w,root);}
-        if(MCDSkinEnabled&&!MCDSkinCapturePending)MCDApplySkin(w,root);
+        if((MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinCapturePending)MCDApplySkin(w,root);
     }else if(root==MCDRetainedMineRoot&&MCDMyEnabled.count){
         MCDObserveMineTable(w,root,nil);
         UITableView *table=MCDMineScopedTable;
@@ -3168,7 +3168,7 @@ static void MCDTargetVisualPass(UIView *v,BOOL marketing){
     MCDTargetVisualBusy=YES;
     @try{
         if(marketing&&MCDMarketingEnabled)MCDLockKnownMarketing(w,root,(UITableViewCell *)v);
-        else if(!marketing&&MCDSkinEnabled&&!MCDSkinCapturePending&&!MCDRootLayoutBusy){
+        else if(!marketing&&(MCDSkinEnabled||MCDClassicHeaderEnabled)&&!MCDSkinCapturePending&&!MCDRootLayoutBusy){
             BOOL stable=MCDSkinCanRetainRoot(root)&&MCDSkinPairLayer.superlayer==v.layer;
             if(stable)for(CALayer *layer in v.layer.sublayers)
                 if(layer!=MCDSkinPairLayer&&layer.zPosition>=MCDSkinPairLayer.zPosition){stable=NO;break;}
@@ -3201,7 +3201,7 @@ static void MCDInstallVisualTargetHook(NSString *name,Class base,SEL sel,BOOL ma
 static void MCDInstallVisualTargets(void){
     // This hook is only on the proved app Home controller. It queues the
     // early window check even when the initial view has not become active.
-    if(MCDMarketingEnabled||MCDShortcutsEnabled||MCDYellowEnabled||MCDSkinEnabled){
+    if(MCDMarketingEnabled||MCDShortcutsEnabled||MCDYellowEnabled||MCDSkinEnabled||MCDClassicHeaderEnabled){
         Class cls=MCDExactAppClass(@"MCDHomePageViewController",UIViewController.class);
         SEL sel=@selector(viewWillAppear:);static BOOL installed=NO;
         Method m=cls?class_getInstanceMethod(cls,sel):NULL;
@@ -3223,7 +3223,7 @@ static void MCDInstallVisualTargets(void){
         MCDInstallVisualTargetHook(@"MCDHomeCalendarAndStoreCell",UITableViewCell.class,@selector(layoutSubviews),YES);
         MCDInstallVisualTargetHook(@"MCDHomeCalendarAndStoreCell",UITableViewCell.class,@selector(didMoveToWindow),YES);
     }
-    if(MCDSkinEnabled)MCDInstallVisualTargetHook(@"MCDTwoBigItemView",UIView.class,@selector(layoutSubviews),NO);
+    if(MCDSkinEnabled||MCDClassicHeaderEnabled)MCDInstallVisualTargetHook(@"MCDTwoBigItemView",UIView.class,@selector(layoutSubviews),NO);
 }
 #include "MCDPresentation.inc"
 static void MCDRefreshBinding(void) {
@@ -3301,7 +3301,7 @@ static void MCDRefreshBinding(void) {
         }
         // A verified Home-to-Mine switch must not remove the retained
         // home skin. Real root replacement/unsafe pages still restore.
-        if((retained||MCDRetainedTransitionIdentity(w))&&top==MCDRetainedMineRoot&&MCDSkinCanvasIdentity(MCDRetainedHomeRoot)){
+        if((retained||MCDRetainedTransitionIdentity(w))&&top==MCDRetainedMineRoot&&(MCDSkinCanvasIdentity(MCDRetainedHomeRoot)||MCDClassicHeaderIdentity(MCDRetainedHomeRoot))){
             MCDLogRecord(@"skin_hold_offscreen",MCDSkinPairHost,MCDSkinPairLayer.superlayer!=nil,MCDSkinCanRetainRoot(MCDRetainedHomeRoot),0,YES);
         }else MCDApplySkin(w,top);
         if(MCDTabs(top).selectedIndex==0){
