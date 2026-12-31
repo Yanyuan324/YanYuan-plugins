@@ -433,11 +433,13 @@ static void MCDMineShieldBegin(UITableView *table,BOOL reload){
     CGRect frame=[table convertRect:body toView:table.superview];
     if(CGRectGetWidth(frame)<50||CGRectGetHeight(frame)<50)return;
     MCDLogRecord(@"mine_body_clip",profile?:table,profile?(NSInteger)llround(CGRectGetHeight(profile.bounds)):0,(NSInteger)llround(CGRectGetMinY(body)-CGRectGetMinY(table.bounds)),(NSInteger)llround(CGRectGetHeight(body)),NO);
+    BOOL exactSnapshot=MCDMineSnapshot&&MCDMineSnapshotTable==table&&MCDMineVerifiedHidesCoupon==hidesCoupon&&
+       CGRectEqualToRect(MCDMineVerifiedBounds,table.bounds)&&CGRectEqualToRect(MCDMineVerifiedBody,body)&&
+       CGSizeEqualToSize(MCDMineSnapshot.bounds.size,frame.size);
+    if(MCDNativeBadgeSnapshotOnly(table)&&!exactSnapshot)return;
     MCDLab55Surface *cover=[[MCDLab55Surface alloc] initWithFrame:frame];
     cover.backgroundColor=UIColor.systemGroupedBackgroundColor;cover.opaque=YES;cover.accessibilityElementsHidden=YES;
-    if(MCDMineSnapshot&&MCDMineSnapshotTable==table&&MCDMineVerifiedHidesCoupon==hidesCoupon&&
-       CGRectEqualToRect(MCDMineVerifiedBounds,table.bounds)&&CGRectEqualToRect(MCDMineVerifiedBody,body)&&
-       CGSizeEqualToSize(MCDMineSnapshot.bounds.size,frame.size)){
+    if(exactSnapshot){
         MCDMineSnapshot.frame=cover.bounds;MCDMineSnapshot.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         [cover addSubview:MCDMineSnapshot];MCDMineSnapshot=nil;MCDMineSnapshotTable=nil;
     }

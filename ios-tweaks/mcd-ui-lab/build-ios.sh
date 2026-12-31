@@ -44,6 +44,7 @@ python3 -B test_badge_return_policy.py
 python3 -B test_native_badge_v66_policy.py
 python3 -B test_native_badge_texture_policy.py
 python3 -B test_native_badge_catalog_policy.py
+python3 -B test_badge_session_v71.py
 cc -std=c11 -Wall -Wextra -Werror test_badge_geometry.c -o "$ad_test"
 "$ad_test"
 # Run the shared primitive-range policy against actual SceneKit elements

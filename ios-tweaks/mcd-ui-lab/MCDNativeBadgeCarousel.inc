@@ -9,6 +9,14 @@ enum { MCDNativeBadgeMaxImages=40, MCDNativeBadgeMaxScenes=3, MCDNativeBadgeMaxN
 static __weak UIViewController *MCDNativeBadgeOwner;
 static __weak UIWindow *MCDNativeBadgeWindow;
 static __weak UITableView *MCDNativeBadgeOwnerTable;
+static __weak UITabBarController *MCDNativeBadgeOwnerTabs;
+static __weak UIViewController *MCDNativeBadgeOwnerHome;
+static BOOL MCDNativeBadgeEndpointParked;
+static BOOL MCDNativeBadgeReplayPending;
+static __weak UIView *MCDNativeBadgeProofAttemptCard;
+static NSString *MCDNativeBadgeProofAttemptMaterial;
+static CFTimeInterval MCDNativeBadgeProofWaitUntil;
+static BOOL MCDNativeBadgeProofRetryScheduled;
 static NSSet<NSString *> *MCDNativeBadgeEarned;
 static NSMutableArray<NSString *> *MCDNativeBadgeOrder;
 static NSMutableDictionary<NSString *,UIImage *> *MCDNativeBadgeImages;
@@ -43,7 +51,7 @@ static NSString *MCDNativeBadgeSettledMaterial;
 static NSInteger MCDNativeBadgeSettledStyle;
 static BOOL MCDNativeBadgeSettledDark;
 static void MCDNativeBadgeClearSettled(void){
-    MCDNativeBadgeSettledFrame=nil;MCDNativeBadgeSettledMaterial=nil;MCDNativeBadgeSettledStyle=0;
+    MCDNativeBadgeSettledFrame=nil;MCDNativeBadgeSettledMaterial=nil;MCDNativeBadgeSettledStyle=0;MCDNativeBadgeReplayPending=NO;
 }
 static BOOL MCDNativeBadgeCanSnapshotBody(void){return MCDNativeBadgeView==nil&&!MCDNativeBadgeRetiringViews.count;}
 static CGRect MCDNativeBadgeRect;
@@ -158,6 +166,8 @@ static void MCDNativeBadgeForget(BOOL preserveProvenReturn){
         }else MCDBadgeReturnReset();
     }
     MCDNativeBadgeOwner=nil;MCDNativeBadgeWindow=nil;MCDNativeBadgeOwnerTable=nil;MCDNativeBadgeEarned=nil;MCDNativeBadgeSelected=nil;
+    MCDNativeBadgeOwnerTabs=nil;MCDNativeBadgeOwnerHome=nil;MCDNativeBadgeEndpointParked=NO;
+    MCDNativeBadgeProofAttemptCard=nil;MCDNativeBadgeProofAttemptMaterial=nil;MCDNativeBadgeProofWaitUntil=0;MCDNativeBadgeProofRetryScheduled=NO;
     MCDNativeBadgeImages=nil;MCDNativeBadgeScenes=nil;MCDNativeBadgeSamples=nil;
     MCDNativeBadgeOrder=nil;MCDNativeBadgeSceneOrder=nil;MCDNativeBadgeFailedScenes=nil;
     MCDNativeBadgeLastDetail=nil;MCDNativeBadgeLastDetailMaterial=nil;MCDNativeBadgeTriedDetail=NO;
@@ -186,6 +196,68 @@ static BOOL MCDNativeBadgeRootScope(UIWindow *w,UIViewController *root){
         tabs&&!tabs.presentedViewController&&MCDRetainedFullTabProof(tabs)&&tabs.selectedIndex==tabs.viewControllers.count-1&&
         tabs.selectedViewController==MCDRetainedMineContainer&&MCDFirstTabRoot(MCDRetainedMineContainer)==root&&
         !MCDSensitiveController(root)&&!MCD60AccountBoundary(root);
+}
+// Only the two original root endpoints may park the *same* foreground
+// account session. Unknown child/modal/keyboard/background/rebind still
+// clears every graphic; no account identifier or credential is read.
+static BOOL MCDNativeBadgeEndpointProof(UIWindow *w,UIViewController *root,UIViewController *actual){
+    UITabBarController *tabs=MCDRetainedTabRoots;UIViewController *home=MCDRetainedHomeRoot;
+    UITableView *table=MCDNativeBadgeOwnerTable;
+    if(!MCDNativeBadgePreviewEnabled||!WideWanted()||!NSThread.isMainThread||
+       !root||root!=MCDRetainedMineRoot||root!=MCDNativeBadgeOwner||!home||home!=MCDNativeBadgeOwnerHome||
+       !w||w!=MCDNativeBadgeWindow||w!=MCDRetainedRootWindow||!w.isKeyWindow||w.hidden||w.windowLevel!=UIWindowLevelNormal||
+       w.windowScene.activationState!=UISceneActivationStateForegroundActive||
+       UIApplication.sharedApplication.applicationState!=UIApplicationStateActive||
+       MCDArmed||MCDKeyboard||MCDMenuPending||MCDSettings.presentingViewController||MCDSettings.isBeingPresented||MCDSettings.isBeingDismissed||
+       UIAccessibilityIsVoiceOverRunning()||UIAccessibilityIsSwitchControlRunning()||
+       !tabs||tabs!=MCDNativeBadgeOwnerTabs||tabs.viewIfLoaded.window!=w||tabs.presentedViewController||!MCDRetainedFullTabProof(tabs)||
+       root.presentedViewController||home.presentedViewController||
+       MCDSensitiveController(root)||MCDSensitiveController(home)||MCD60AccountBoundary(root)||MCD60AccountBoundary(home)||
+       !table||table!=MCDMineScopedTable||MCDMineNativeTablePointer(root,NULL)!=table||!MCDMineScopedIdentity(table)||
+       !MCDInside(table,root.viewIfLoaded)||!table.superview||
+       (table.window&&table.window!=w)||(root.viewIfLoaded.window&&root.viewIfLoaded.window!=w))return NO;
+    NSUInteger n=tabs.viewControllers.count,i=tabs.selectedIndex;
+    if((n!=4&&n!=5)||(i!=0&&i!=n-1)||
+       tabs.viewControllers.firstObject!=MCDRetainedHomeContainer||tabs.viewControllers.lastObject!=MCDRetainedMineContainer||
+       MCDFirstTabRoot(MCDRetainedHomeContainer)!=home||MCDFirstTabRoot(MCDRetainedMineContainer)!=root||
+       tabs.selectedViewController!=(i==0?MCDRetainedHomeContainer:MCDRetainedMineContainer))return NO;
+    if(actual!=home&&actual!=root)return NO;
+    UIViewController *selected=i==0?home:root;
+    if(actual!=selected&&!tabs.transitionCoordinator&&!MCDGuardLink)return NO;
+    // Refuse any pushed child on either native endpoint or the retained
+    // outer anchor, even where the old root is visually transitioning.
+    for(UIViewController *container in @[MCDRetainedHomeContainer,MCDRetainedMineContainer]){
+        if(container.presentedViewController)return NO;
+        if([container isKindOfClass:UINavigationController.class]){
+            UINavigationController *nav=(UINavigationController *)container;
+            if(nav.viewControllers.count!=1||nav.topViewController!=MCDFirstTabRoot(container))return NO;
+        }
+    }
+    if(MCDRetainedOuterNav&&(!MCDRetainedOuterEntry||MCDRetainedOuterNav.topViewController!=MCDRetainedOuterEntry||MCDRetainedOuterNav.presentedViewController))return NO;
+    return YES;
+}
+static void MCDNativeBadgeParkEndpoint(void){
+    if(!MCDNativeBadgeEndpointParked){
+        MCDNativeBadgeEndpointParked=YES;MCDNativeBadgeResetStage=@"X7 同根页暂存";
+        MCDNativeBadgeProofAttemptCard=nil;MCDNativeBadgeProofAttemptMaterial=nil;MCDNativeBadgeProofWaitUntil=0;MCDNativeBadgeProofRetryScheduled=NO;
+    }
+    if(MCDNativeBadgeView||MCDNativeBadgePan||MCDNativeBadgeGestureCard)MCDNativeBadgePreviewDetach();
+}
+static BOOL MCDNativeBadgeHoldSamePreviewArt(UIView *card){
+    UIWindow *w=MCDNativeBadgeWindow;
+    UIViewController *actual=w?MCDTop(w.rootViewController):nil;
+    UITableView *table=MCDNativeBadgeOwnerTable;
+    // Do not reassign pixels or attach a view on the other endpoint.
+    // Only preserve an already installed decoration on its exact owner.
+    return card&&card==WideArtCard&&card==WideCards.firstObject&&WideStyle!=0&&WideArtMode==WideStyle&&WideArtHasNativePreview&&
+        WideArtNativeEpoch==MCDNativeBadgeArtEpoch()&&WideArt.superlayer==card.superview.layer&&
+        table&&MCDTableForCell(WideCell)==table&&MCDInside(card,table)&&
+        MCDNativeBadgeEndpointProof(w,MCDNativeBadgeOwner,actual);
+}
+static BOOL MCDNativeBadgeSnapshotOnly(UITableView *table){
+    // Do not show the old neutral gray body placeholder on resume when
+    // the user chose native badge preview; only a real proven snapshot.
+    return MCDNativeBadgePreviewEnabled&&WideWanted()&&table&&table==MCDMineScopedTable;
 }
 static int MCDNativeBadgeRoute(UIWindow *w,UIViewController *actual){
     UIViewController *root=MCDRetainedMineRoot;if(!MCDNativeBadgeRootScope(w,root)||!actual||MCDSensitiveController(actual)||MCD60AccountBoundary(actual))return 0;
@@ -707,6 +779,9 @@ static void MCDNativeBadgePreviewRefresh(UIWindow *w,UIViewController *top){
     }
     int route=MCDNativeBadgeRoute(w,actual);
     if(!route){
+        if(MCDNativeBadgeEndpointProof(w,root,actual)){
+            MCDNativeBadgeParkEndpoint();return;
+        }
         Class wall=MCDExactAppClass(@"MCDBadgeViewController",UIViewController.class);
         Class detail=MCDExactAppClass(@"MCDBadgeDetailViewController",UIViewController.class);
         if(MCDNativeBadgePreviewEnabled&&actual&&((wall&&object_getClass(actual)==wall)||(detail&&object_getClass(actual)==detail)))
@@ -724,16 +799,28 @@ static void MCDNativeBadgePreviewRefresh(UIWindow *w,UIViewController *top){
         if(route!=1)MCDNativeBadgeRouteStage=@"P5 原表校验";
         MCDNativeBadgeForgetOnMineRebind(w,root,route,@"X5 原表校验失败");return;
     }
-    if(MCDNativeBadgeOwner!=root||MCDNativeBadgeWindow!=w||MCDNativeBadgeOwnerTable!=nativeTable){
+    if(MCDNativeBadgeOwner!=root||MCDNativeBadgeWindow!=w||MCDNativeBadgeOwnerTable!=nativeTable||
+       MCDNativeBadgeOwnerTabs!=MCDRetainedTabRoots||MCDNativeBadgeOwnerHome!=MCDRetainedHomeRoot){
         MCDNativeBadgeForgetOnMineRebind(w,root,route,@"X6 会话所有者变化");
         // Start an epoch only on the verified Mine root, never on a
         // detached/unknown badge page or another account's reused view.
         if(route!=1){MCDNativeBadgeRouteStage=@"P6 会话未建立";return;}
         MCDNativeBadgeOwner=root;MCDNativeBadgeWindow=w;MCDNativeBadgeOwnerTable=nativeTable;
+        MCDNativeBadgeOwnerTabs=MCDRetainedTabRoots;MCDNativeBadgeOwnerHome=MCDRetainedHomeRoot;
     }
     if(route==1){
+        if(MCDNativeBadgeEndpointParked){
+            // Revalidate BOTH navigation stacks and all original owners
+            // before consuming any previously parked cache.
+            if(!MCDNativeBadgeEndpointProof(w,root,actual)){
+                MCDNativeBadgeForgetWithReason(@"X9 暂存复核失败");return;
+            }
+            MCDNativeBadgeEndpointParked=NO;MCDNativeBadgeResetStage=@"X8 同根页恢复";
+            MCDNativeBadgeReplayPending=MCDNativeBadgeUsableScene(MCDNativeBadgeSelected)&&MCDNativeBadgeSettledFrame!=nil;
+        }
         MCDNativeBadgeLastDetail=nil;MCDNativeBadgeLastDetailMaterial=nil;MCDNativeBadgeTriedDetail=NO;return;
     }
+    MCDNativeBadgeEndpointParked=NO;MCDNativeBadgeProofAttemptCard=nil;MCDNativeBadgeProofAttemptMaterial=nil;MCDNativeBadgeProofWaitUntil=0;MCDNativeBadgeProofRetryScheduled=NO;
     MCDNativeBadgePreviewDetach();MCDNativeBadgeClearSettled(); // no renderer/timer while native badge page visible
     if(top!=actual||actual.viewIfLoaded.window!=w)return; // no capture mid-transition
     CFTimeInterval now=CACurrentMediaTime();if(now-MCDNativeBadgeLastHarvest<.45)return;
@@ -752,7 +839,7 @@ static NSArray<NSString *> *MCDNativeBadgeAvailable(void){
 static BOOL MCDNativeBadgeCardContext(UIView *card){
     UIViewController *root=MCDNativeBadgeOwner;
     UITableView *table=MCDTableForCell(WideCell);UIWindow *w=card.window;
-    return card&&card==WideCards.firstObject&&WideStyle!=0&&root==MCDRetainedMineRoot&&w==MCDNativeBadgeWindow&&
+    return !MCDNativeBadgeEndpointParked&&card&&card==WideCards.firstObject&&WideStyle!=0&&root==MCDRetainedMineRoot&&w==MCDNativeBadgeWindow&&
         MCDNativeBadgeRoute(w,MCDTop(w.rootViewController))==1&&table&&table==MCDMineScopedTable&&table==MCDNativeBadgeOwnerTable&&
         MCDMineNativeTablePointer(root,NULL)==table&&MCDMineScopedIdentity(table)&&MCDInside(card,table)&&
         [[table indexPathForCell:WideCell] isEqual:WidePath]&&WideSame(table,WideCell,WidePath);
@@ -899,7 +986,9 @@ static void MCDNativeBadgeRenderReady(SCNView *view,NSUInteger generation){
         }else if(MCDNativeBadgeDrawMaterial){MCDNativeBadgeRenderStage=@"R10 最终帧无效";[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];}
         MCDNativeBadgeDropRenderer(); // no idle GPU surface in steady Mine
         if(MCDNativeBadgeCardContext(card)&&!MCDRootLayoutBusy&&!MCDUpdatingHeights){
-            WideNeedsPaint=YES;WideDress(card,YES);MCDNativeBadgePreviewReconcile(card);
+            WideNeedsPaint=YES;WideDress(card,YES);
+            if(MCDNativeBadgeCanSnapshotBody())MCDBadgeReturnNoteStable(card.window,MCDNativeBadgeOwner);
+            MCDNativeBadgePreviewReconcile(card);
         }
     });
 }
@@ -925,15 +1014,47 @@ static void MCDNativeBadgePreviewReconcile(UIView *card){
     if(available.count<2&&MCDNativeBadgePan){[card removeGestureRecognizer:MCDNativeBadgePan];MCDNativeBadgePan=nil;}
     NSString *material=MCDNativeBadgeSelected;
     BOOL dark=card.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark;
-    if(MCDNativeBadgeSettledFrame&&[MCDNativeBadgeSettledMaterial isEqual:material]&&
-       MCDNativeBadgeSettledStyle==WideStyle&&MCDNativeBadgeSettledDark==dark)return;
-    if(MCDNativeBadgeSettledFrame)MCDNativeBadgeClearSettled();
+    BOOL sameSettled=MCDNativeBadgeSettledFrame&&[MCDNativeBadgeSettledMaterial isEqual:material]&&
+       MCDNativeBadgeSettledStyle==WideStyle&&MCDNativeBadgeSettledDark==dark;
+    if(sameSettled&&!MCDNativeBadgeReplayPending)return;
+    if(MCDNativeBadgeSettledFrame&&!sameSettled)MCDNativeBadgeClearSettled();
     NSDictionary *local=material&&[MCDNativeBadgeEarned containsObject:material]?MCDNativeBadgeScenes[material]:nil;
     if(!local||!MCDNativeBadgeImages[material]||[MCDNativeBadgeFailedScenes containsObject:material]||UIAccessibilityIsReduceMotionEnabled()){
         if(MCDNativeBadgeScenes.count&&(!material||![MCDNativeBadgeFailedScenes containsObject:material]))MCDNativeBadgeRenderStage=UIAccessibilityIsReduceMotionEnabled()?@"R3 系统减弱动态效果":(!local?@"R4 选中徽章没有模型":@"R1 无静态图");
         if(MCDNativeBadgeView)MCDNativeBadgeDropRenderer();return;
     }
     if(MCDNativeBadgeView&&[MCDNativeBadgeDrawMaterial isEqual:material]&&MCDNativeBadgeOwnedOverlay(MCDNativeBadgeView,card.superview,card))return;
+    // Prime a safe, pure-layer body proof before starting Metal. If
+    // model geometry has settled but presentation geometry has not, retry
+    // next frame; one immutable 120ms deadline per card/key, never extend.
+    if(!MCDNativeBadgeView&&(MCDNativeBadgeProofAttemptCard!=card||![MCDNativeBadgeProofAttemptMaterial isEqual:material])){
+        MCDNativeBadgeProofAttemptCard=card;MCDNativeBadgeProofAttemptMaterial=material;MCDNativeBadgeProofRetryScheduled=NO;
+        if(MCDBadgeReturnRootSafe(card.window,MCDNativeBadgeOwner)&&!MCDBadgeProofMatches(card.window,MCDNativeBadgeOwner,MCDMineScopedTable))
+            MCDNativeBadgeProofWaitUntil=CACurrentMediaTime()+.12;
+        else MCDNativeBadgeProofWaitUntil=0;
+    }
+    if(!MCDNativeBadgeView&&MCDNativeBadgeProofWaitUntil>CACurrentMediaTime()&&
+       !MCDBadgeProofMatches(card.window,MCDNativeBadgeOwner,MCDMineScopedTable)){
+        // Existing function independently checks ready presentation geometry
+        // and schedules a pure-layer capture only outside active Metal.
+        MCDBadgeReturnNoteStable(card.window,MCDNativeBadgeOwner);
+        if(CACurrentMediaTime()<MCDNativeBadgeProofWaitUntil&&!MCDBadgeProofMatches(card.window,MCDNativeBadgeOwner,MCDMineScopedTable)){
+            if(!MCDNativeBadgeProofRetryScheduled){
+                MCDNativeBadgeProofRetryScheduled=YES;
+                __weak UIView *expectedCard=card;NSUInteger epoch=MCDNativeBadgeArtEpoch();
+                CFTimeInterval deadline=MCDNativeBadgeProofWaitUntil;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,16*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                    UIView *current=expectedCard;
+                    if(deadline!=MCDNativeBadgeProofWaitUntil||current!=MCDNativeBadgeProofAttemptCard||
+                       epoch!=MCDNativeBadgeArtEpoch()||![material isEqual:MCDNativeBadgeSelected])return;
+                    MCDNativeBadgeProofRetryScheduled=NO;
+                    if(MCDNativeBadgeCardContext(current))MCDNativeBadgePreviewReconcile(current);
+                });
+            }
+            return;
+        }
+    }
+    MCDNativeBadgeProofWaitUntil=0;MCDNativeBadgeProofRetryScheduled=NO;MCDNativeBadgeReplayPending=NO;
     MCDNativeBadgeDropRenderer();
     SCNView *view=nil;
     @try{view=[[SCNView alloc] initWithFrame:disk options:@{SCNPreferredRenderingAPIKey:@(SCNRenderingAPIMetal)}];}

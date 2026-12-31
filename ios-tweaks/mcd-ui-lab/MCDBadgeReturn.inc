@@ -205,7 +205,9 @@ static BOOL MCDBadgeReturnGeometry(UITableView *table,CGRect body,CGRect *frameO
     if(frameOut)*frameOut=frame;return YES;
 }
 static BOOL MCDBadgeProofMatches(UIWindow *w,UIViewController *root,UITableView *table){
-    return MCDNativeBadgeCanSnapshotBody()&&MCDBadgeProofSnapshot&&MCDBadgeProofAt>0&&CACurrentMediaTime()-MCDBadgeProofAt<=MCDBadgeProofMaxAge&&
+    // Existing proof is a pure-layer capture from before Metal. Validate
+    // ownership, geometry and age; never sample a live rendering view.
+    return MCDBadgeProofSnapshot&&MCDBadgeProofAt>0&&CACurrentMediaTime()-MCDBadgeProofAt<=MCDBadgeProofMaxAge&&
         MCDBadgeProofRoot==root&&MCDBadgeProofWindow==w&&MCDBadgeProofTable==table&&
         MCDBadgeProofHost==table.superview&&MCDBadgeProofSource==table.dataSource&&
         MCDBadgeProofOriginalDelegate==MCDMineScopedDelegate&&[MCDBadgeProofSettings isEqual:MCDMyEnabled]&&
@@ -227,7 +229,9 @@ static void MCDBadgeReturnFinishRoute(UIViewController *root,UIWindow *w){
 static void MCDBadgeReturnNoteStable(UIWindow *w,UIViewController *root){
     // UIKit snapshot of a live Metal view is not a proven body image.
     // Only its settled pure-layer artwork may enter the return snapshot.
-    if(!MCDNativeBadgeCanSnapshotBody()){MCDBadgeReturnClearProof();return;}
+    if(!MCDNativeBadgeCanSnapshotBody()){
+        if(!MCDBadgeProofMatches(w,root,MCDMineScopedTable))MCDBadgeReturnClearProof();return;
+    }
     if(MCDBadgeReturnCover)return;
     if(MCDBadgeReturnRoot){
         if(!MCDBadgeReturnRootSafe(w,root)||MCDTop(w.rootViewController)!=root)return;

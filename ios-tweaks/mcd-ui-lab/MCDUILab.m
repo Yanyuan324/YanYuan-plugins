@@ -37,6 +37,8 @@ static UIImage *MCDNativeBadgeDisplayImage(UIView *card,UIImage *original,BOOL d
 static BOOL MCDNativeBadgeIsSettledFrame(UIImage *image);
 static NSUInteger MCDNativeBadgeArtEpoch(void);
 static BOOL MCDNativeBadgeCanSnapshotBody(void);
+static BOOL MCDNativeBadgeHoldSamePreviewArt(UIView *card);
+static BOOL MCDNativeBadgeSnapshotOnly(UITableView *table);
 static BOOL MCDNativeBadgeOwnedOverlay(UIView *view,UIView *parent,UIView *card);
 
 static MCDTabKind MCDKind(NSString *title) {

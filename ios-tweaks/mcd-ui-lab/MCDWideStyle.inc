@@ -255,6 +255,7 @@ static void WideDress(UIView *card,BOOL paint){
     // Account/session cleanup must never be mistaken for the temporary
     // native image gap that normally retains same-card pixels for 300ms.
     if(WideArtHasNativePreview&&(!usingPreview||WideArtNativeEpoch!=previewEpoch)){
+        if(!usingPreview&&MCDNativeBadgeHoldSamePreviewArt(card))return;
         WideUndress();WideNeedsPaint=YES;
     }
     CALayer *artHost=direct?card.superview.layer:card.layer;
