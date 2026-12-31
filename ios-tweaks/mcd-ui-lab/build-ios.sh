@@ -44,6 +44,12 @@ python3 -B test_badge_return_policy.py
 python3 -B test_native_badge_v66_policy.py
 python3 -B test_native_badge_texture_policy.py
 python3 -B test_native_badge_catalog_policy.py
+cc -std=c11 -Wall -Wextra -Werror test_badge_geometry.c -o "$ad_test"
+"$ad_test"
+# Run the shared primitive-range policy against actual SceneKit elements
+# on the macOS runner before compiling the iOS target.
+xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Wno-deprecated-declarations test_badge_geometry_macos.m -framework Foundation -framework SceneKit -o "$ad_test"
+"$ad_test"
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }

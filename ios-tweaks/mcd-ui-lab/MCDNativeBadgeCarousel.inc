@@ -359,6 +359,7 @@ static void MCDNativeBadgeHarvestWall(UIWindow *w,UIViewController *wall){
 }
 
 // ---- Independent, local SceneKit copy. No native renderer or URL loader. ----
+#include "MCDBadgeGeometryPolicy.h"
 typedef struct {
     NSUInteger nodes,materials,bytes,textureBytes;
     __unsafe_unretained SCNNode *sourceModel;
@@ -461,34 +462,42 @@ static BOOL MCDNativeBadgeVertexBytes(NSUInteger length,NSInteger count,NSIntege
     return start<=length&&unit<=length-start&&(NSUInteger)(count-1)<=(length-start-unit)/step;
 }
 static SCNGeometry *MCDNativeBadgeCopyGeometry(SCNGeometry *g,MCDNativeBadgeCopyState *state){
+    MCDNativeBadgeCopyStage=@"C6g1 几何对象或结构";
+    if(!MCDNativeBadgeSystemSceneObject(g,SCNGeometry.class)||g.program||g.shaderModifiers.count||g.levelsOfDetail.count)return nil;
     NSArray<SCNGeometrySource *> *sources=g.geometrySources;
     NSArray<SCNGeometryElement *> *elements=g.geometryElements;
-    if(!MCDNativeBadgeSystemSceneObject(g,SCNGeometry.class)||g.program||g.shaderModifiers.count||
-       g.levelsOfDetail.count||sources.count>16||!sources.count||elements.count>32||!elements.count||
+    if(sources.count>16||!sources.count||elements.count>32||!elements.count||
        !g.materials.count||g.materials.count>16)return nil;
     NSMutableArray *newSources=[NSMutableArray array],*newElements=[NSMutableArray array];
     NSInteger vertices=0;
     for(SCNGeometrySource *src in sources){
+        MCDNativeBadgeCopyStage=@"C6g2 顶点数据";
         NSData *raw=src.data;NSString *semantic=src.semantic;
         if(![raw isKindOfClass:NSData.class]||!raw.bytes)return nil;
+        MCDNativeBadgeCopyStage=@"C6g3 顶点格式";
         if(![@[SCNGeometrySourceSemanticVertex,SCNGeometrySourceSemanticNormal,SCNGeometrySourceSemanticColor,
             SCNGeometrySourceSemanticTexcoord,SCNGeometrySourceSemanticTangent] containsObject:semantic?:@""]||
-           !MCDNativeBadgeVertexBytes(raw.length,src.vectorCount,src.componentsPerVector,src.bytesPerComponent,src.dataOffset,src.dataStride)||
-           !MCDNativeBadgeCharge(&state->bytes,raw.length,8*1024*1024))return nil;
+           !MCDNativeBadgeVertexBytes(raw.length,src.vectorCount,src.componentsPerVector,src.bytesPerComponent,src.dataOffset,src.dataStride))return nil;
+        MCDNativeBadgeCopyStage=@"C6g4 几何内存预算";
+        if(!MCDNativeBadgeCharge(&state->bytes,raw.length,8*1024*1024))return nil;
+        MCDNativeBadgeCopyStage=@"C6g5 顶点计数";
         if([semantic isEqual:SCNGeometrySourceSemanticVertex]){
             if(vertices)return nil;vertices=src.vectorCount;
         }
         // Rebuild public source from independent byte storage; never
         // retain a mutable native renderer buffer or node reference.
+        MCDNativeBadgeCopyStage=@"C6g9 重建失败";
         NSData *bytes=[NSData dataWithBytes:raw.bytes length:raw.length];
         SCNGeometrySource *copy=[SCNGeometrySource geometrySourceWithData:bytes semantic:semantic
             vectorCount:src.vectorCount floatComponents:src.floatComponents componentsPerVector:src.componentsPerVector
             bytesPerComponent:src.bytesPerComponent dataOffset:src.dataOffset dataStride:src.dataStride];
         if(!copy)return nil;[newSources addObject:copy];
     }
+    MCDNativeBadgeCopyStage=@"C6g5 顶点计数";
     if(!vertices)return nil;
     for(SCNGeometrySource *src in sources)if(src.vectorCount!=vertices)return nil;
     for(SCNGeometryElement *el in elements){
+        MCDNativeBadgeCopyStage=@"C6g6 索引格式";
         NSData *raw=el.data;NSInteger pc=el.primitiveCount,b=el.bytesPerIndex;
         if(![raw isKindOfClass:NSData.class]||!raw.bytes)return nil;
         if(pc<=0||pc>250000||(b!=1&&b!=2&&b!=4))return nil;
@@ -497,20 +506,32 @@ static SCNGeometry *MCDNativeBadgeCopyGeometry(SCNGeometry *g,MCDNativeBadgeCopy
         else if(el.primitiveType==SCNGeometryPrimitiveTypeTriangleStrip)count=(NSUInteger)pc+2;
         else return nil;
         NSRange range=el.primitiveRange;
-        if(count>raw.length/(NSUInteger)b||range.location>(NSUInteger)pc||range.length>(NSUInteger)pc-range.location||
-           !MCDNativeBadgeCharge(&state->bytes,raw.length,8*1024*1024))return nil;
+        if(count>raw.length/(NSUInteger)b)return nil;
+        // GLTFKit2 constructs elements with the default range and does not
+        // set primitiveRange. NSNotFound/0 means render all, not invalid.
+        MCDNativeBadgeCopyStage=@"C6g7 绘制范围";
+        if(!MCDBadgePrimitiveRangeValid(range.location,range.length,(NSUInteger)pc,NSNotFound))return nil;
+        MCDNativeBadgeCopyStage=@"C6g4 几何内存预算";
+        if(!MCDNativeBadgeCharge(&state->bytes,raw.length,8*1024*1024))return nil;
         // Reject out-of-bounds indices before constructing a new Metal mesh.
+        MCDNativeBadgeCopyStage=@"C6g8 索引越界";
         const uint8_t *data=raw.bytes;
         for(NSUInteger i=0;i<count;i++){
             uint32_t index=0;memcpy(&index,data+i*b,(size_t)b);
             if(index>=(NSUInteger)vertices)return nil;
         }
+        MCDNativeBadgeCopyStage=@"C6g9 重建失败";
         NSData *bytes=[NSData dataWithBytes:raw.bytes length:raw.length];
         SCNGeometryElement *copy=[SCNGeometryElement geometryElementWithData:bytes primitiveType:el.primitiveType primitiveCount:pc bytesPerIndex:b];
-        if(!copy)return nil;copy.primitiveRange=range;[newElements addObject:copy];
+        if(!copy)return nil;
+        // Leave Apple's default full-element sentinel on the fresh copy;
+        // apply only a validated explicit range.
+        if(!MCDBadgePrimitiveRangeIsFull(range.location,range.length,NSNotFound))copy.primitiveRange=range;
+        [newElements addObject:copy];
     }
     NSMutableArray *materials=[NSMutableArray array];
     for(SCNMaterial *m in g.materials){MCDNativeBadgeCopyStage=@"C6m 材质结构";SCNMaterial *copy=MCDNativeBadgeCopyMaterial(m,state);if(!copy)return nil;[materials addObject:copy];}
+    MCDNativeBadgeCopyStage=@"C6g9 重建失败";
     SCNGeometry *copy=[SCNGeometry geometryWithSources:newSources elements:newElements];
     copy.materials=materials;return copy;
 }

@@ -77,7 +77,7 @@ static void MCDResetAll(void){
         case 2:return [NSString stringWithFormat:@"我的徽章始终保留；隐藏奖品和钱包时，徽章自动铺满整行。开启轮播后，仅显示本次会话原生已拥有徽章；自然打开成功加载的 3D 详情才有动画，其余已采集图标静态显示。%@%@",MCDNativeBadgeFinding?:@"",MCDNativeBadgePreviewEnabled?MCDNativeBadgeTrace():@""];
         case 3:return @"开启开关隐藏对应入口，不会删除数据。";
         case 4:return @"开屏与首页弹窗过滤在新请求生效；热门活动可能包含优惠入口。";
-        case 5:return @"麦当劳 UI 实验 68 · 3D 徽章与拖拽修复";
+        case 5:return @"麦当劳 UI 实验 69 · 3D 徽章与拖拽修复";
         default:return nil;
     }
 }

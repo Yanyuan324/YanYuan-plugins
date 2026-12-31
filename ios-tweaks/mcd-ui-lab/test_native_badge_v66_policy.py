@@ -211,3 +211,13 @@ for same_root,same_window,root_route,secure,table_ready in product((False,True),
     assert not restored or restored-now==200
     if not (same_root and same_window and root_route and secure):assert restored==0
 print("6.3 P1 stable-root same-window post-route table rebind preserves original deadline only")
+
+# V69: documented default NSNotFound/0 denotes all primitives. Preserve
+# the native default on a reconstructed element; do not loosen index checks.
+geometry=s.split('static SCNGeometry *MCDNativeBadgeCopyGeometry(',1)[1].split('static BOOL MCDNativeBadgeMatrixSafe(',1)[0]
+assert 'MCDBadgePrimitiveRangeValid(range.location,range.length,(NSUInteger)pc,NSNotFound)' in geometry
+assert 'if(!MCDBadgePrimitiveRangeIsFull(range.location,range.length,NSNotFound))copy.primitiveRange=range;' in geometry
+assert geometry.index('if(count>raw.length/(NSUInteger)b)return nil;')<geometry.index('MCDBadgePrimitiveRangeValid(')<geometry.index('if(index>=(NSUInteger)vertices)return nil;')<geometry.index('SCNGeometryElement *copy=')
+assert 'MCDNativeBadgeCharge(&state->bytes,raw.length,8*1024*1024)' in geometry
+for stage in range(1,10): assert f'C6g{stage} ' in geometry
+print("V69 SceneKit full-range sentinel, geometry failure stages and no index/byte guard relaxation passed")
