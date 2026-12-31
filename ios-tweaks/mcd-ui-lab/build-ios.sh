@@ -50,6 +50,10 @@ cc -std=c11 -Wall -Wextra -Werror test_badge_geometry.c -o "$ad_test"
 # on the macOS runner before compiling the iOS target.
 xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Wno-deprecated-declarations test_badge_geometry_macos.m -framework Foundation -framework SceneKit -o "$ad_test"
 "$ad_test"
+cc -std=c11 -Wall -Wextra -Werror test_badge_material.c -o "$ad_test"
+"$ad_test"
+xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Wno-deprecated-declarations test_badge_material_macos.m -framework Foundation -framework CoreGraphics -framework SceneKit -o "$ad_test"
+"$ad_test"
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }

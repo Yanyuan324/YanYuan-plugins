@@ -221,3 +221,11 @@ assert geometry.index('if(count>raw.length/(NSUInteger)b)return nil;')<geometry.
 assert 'MCDNativeBadgeCharge(&state->bytes,raw.length,8*1024*1024)' in geometry
 for stage in range(1,10): assert f'C6g{stage} ' in geometry
 print("V69 SceneKit full-range sentinel, geometry failure stages and no index/byte guard relaxation passed")
+
+# V70 review: cancellation while losing native card ownership is not a
+# rendering failure. Only actual invalid sample after same-owner proof counts.
+end=s.split('__weak SCNView *expected=view;',1)[1].split('static void MCDNativeBadgePreviewReconcile',1)[0]
+assert end.count('MCDNativeBadgeRenderStage=@"R14 归属变化取消";MCDNativeBadgeDropRenderer();return;')==2
+assert end.rfind('归属变化取消')<end.index('R10 最终帧无效')
+assert 'D11 模型已缓存但渲染失败' in s and 'C11 缓存不可渲染' in s
+print("V70 6.3 P2 owned-card cancellation and cached render failure diagnostics passed")

@@ -15,7 +15,15 @@ assert 'if(nativeCGImage){*out=CFBridgingRelease(copy);return *out!=nil;}' in bo
 assert 'CGImageRelease(copy);*out=image' in body
 assert 'to.textureComponents=from.textureComponents' in s
 assert 'n.locksAmbientWithDiffuse=m.locksAmbientWithDiffuse' in s
-assert 'm.program||m.shaderModifiers.count' in s
+assert 'm.program||++state->materials>120' in s
+native=(Path(__file__).parent/'MCDBadgeMaterialNative.inc').read_text()
+assert 'MCDNativeBadgeCopyMaterialShaders(m,n)' in s
+assert 'dest.shaderModifiers=[safe copy]' in native
+assert 'MCDBadgeParseMaterialPolicy(s,f,&policy)' in native
+assert 'MCDNativeBadgeCopyCGColor(nativeColor,out)' in s
+assert 'CFGetTypeID(type)==CGColorGetTypeID()' in native
+assert 'CGColorGetPattern(color)' in native
+assert 'CGColorCreate(space,v)' in native
 assert 'u.isFileURL||!allowed.isFileURL||!' in s 
 assert 'budget=18*1024*1024' in s
 assert 'R9 延时采样末帧非空' in s and 'R9 动画结束' not in s
