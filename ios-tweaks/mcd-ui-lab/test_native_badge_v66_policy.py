@@ -27,7 +27,7 @@ assert '_badgeTabList","@\\"NSArray\\""' in s
 assert '_badgeInfoList","@\\"NSArray\\""' in s
 assert '_unlocked","B"' in s and 'flags[key]=@(mask|(on?1:2))' in s
 assert '[flags[key] unsignedIntegerValue]==1' in s
-assert 'MCDNativeBadgeOwnerTable!=nativeTable' in s and 'if(route!=1)return;' in s
+assert 'MCDNativeBadgeOwnerTable!=nativeTable' in s and 'if(route!=1){MCDNativeBadgeRouteStage=' in s and 'P6 会话未建立";return;}' in s
 assert 'MCDFirstTabRoot(MCDRetainedMineContainer)==root' in s
 assert 'sample.awaitingNewImage=sample.image==image' in s and 'now-sample.time<.35' in s
 assert 'MCDNativeBadgeImages.count>=MCDNativeBadgeMaxImages' in s

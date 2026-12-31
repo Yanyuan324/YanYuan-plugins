@@ -51,6 +51,25 @@ static __weak UIViewController *MCDNativeBadgeLastDetail;
 static NSString *MCDNativeBadgeLastDetailMaterial;
 static BOOL MCDNativeBadgeTriedDetail;
 static NSString *MCDNativeBadgeFinding=@"本机会话未采集";
+// V67 diagnostic: fixed stage labels only, no badge identifier, raw fields,
+// class name, image, or log export. Keep last observed failure in RAM even
+// when the visual cache is invalidated during navigation. Reset on toggle.
+static NSString *MCDNativeBadgeRouteStage=@"未进入";
+static NSString *MCDNativeBadgeWallStage=@"未采集";
+static NSString *MCDNativeBadgeDetailStage=@"未采集";
+static NSString *MCDNativeBadgeCopyStage=@"未尝试";
+static NSString *MCDNativeBadgeRenderStage=@"未尝试";
+static NSString *MCDNativeBadgeResetStage=@"无";
+static void MCDNativeBadgeResetTrace(void){
+    MCDNativeBadgeRouteStage=@"未进入";MCDNativeBadgeWallStage=@"未采集";
+    MCDNativeBadgeDetailStage=@"未采集";MCDNativeBadgeCopyStage=@"未尝试";
+    MCDNativeBadgeRenderStage=@"未尝试";MCDNativeBadgeResetStage=@"无";
+}
+static NSString *MCDNativeBadgeTrace(void){
+    return [NSString stringWithFormat:@"\n诊断（各阶段最近一次观察）：路径 %@ · 列表 %@ · 详情 %@ · 模型 %@ · 渲染 %@ · 清理 %@",
+        MCDNativeBadgeRouteStage,MCDNativeBadgeWallStage,MCDNativeBadgeDetailStage,
+        MCDNativeBadgeCopyStage,MCDNativeBadgeRenderStage,MCDNativeBadgeResetStage];
+}
 
 static BOOL MCDNativeBadgeMaterial(id value){
     if(![value isKindOfClass:NSString.class]||[value length]!=30||![value hasPrefix:@"BGL_"])return NO;
@@ -124,6 +143,7 @@ static void MCDNativeBadgeForget(BOOL preserveProvenReturn){
     BOOL hadSession=MCDNativeBadgeOwner||MCDNativeBadgeEarned.count||MCDNativeBadgeSelected||WideArtHasNativePreview;
     MCDNativeBadgePreviewDetach();MCDNativeBadgeClearSettled();
     if(hadSession){
+        MCDNativeBadgeResetStage=preserveProvenReturn?@"返页换表":@"会话状态已清理";
         ++MCDNativeBadgeArtGeneration;
         // Composite pixels are stronger than the weak source reference;
         // remove only the owned preview-bearing layer synchronously.
@@ -245,13 +265,13 @@ static UIImage *MCDNativeBadgeThumbnail(UIImage *image){
 }
 static void MCDNativeBadgeHarvestWall(UIWindow *w,UIViewController *wall){
     Class libCls=MCDExactAppClass(@"MCDBadgeLibraryView",UIView.class),cardCls=MCDExactAppClass(@"MCDBadgeLibraryInfoView",UIView.class);
-    if(!libCls||!cardCls)return;
+    if(!libCls||!cardCls){MCDNativeBadgeWallStage=@"W1 组件类型";return;}
     NSMutableArray *libs=[NSMutableArray array],*cards=[NSMutableArray array];NSUInteger budget=3500;
     MCDNativeBadgeFindViews(wall.viewIfLoaded,w,libCls,cardCls,libs,cards,0,&budget);
-    if(!budget||libs.count>1){MCDNativeBadgePrune(@[],[NSSet set]);return;}
-    if(!libs.count)return; // closed library; stay in this already proven native session
+    if(!budget||libs.count>1){MCDNativeBadgeWallStage=@"W2 扫描范围";MCDNativeBadgePrune(@[],[NSSet set]);MCDNativeBadgeUpdateFinding();return;}
+    if(!libs.count){if(!MCDNativeBadgeEarned.count)MCDNativeBadgeWallStage=@"W3 未打开徽章库";return;} // closed library; stay in this already proven native session
     UIView *library=libs.firstObject;NSArray *order=nil;NSSet *earned=nil;
-    if(!MCDNativeBadgeCatalog(library,&order,&earned)){MCDNativeBadgePrune(@[],[NSSet set]);return;}
+    if(!MCDNativeBadgeCatalog(library,&order,&earned)){MCDNativeBadgeWallStage=@"W4 目录结构";MCDNativeBadgePrune(@[],[NSSet set]);MCDNativeBadgeUpdateFinding();return;}
     MCDNativeBadgePrune(order,earned);
     if(!MCDNativeBadgeSamples)MCDNativeBadgeSamples=[NSMapTable weakToStrongObjectsMapTable];
     Class infoCls=NSClassFromString(@"MCDBadgeInfo");
@@ -285,6 +305,7 @@ static void MCDNativeBadgeHarvestWall(UIWindow *w,UIViewController *wall){
         if(thumbnail)MCDNativeBadgeImages[key]=thumbnail;
     }
     MCDNativeBadgeSelectDefault();MCDNativeBadgeUpdateFinding();
+    MCDNativeBadgeWallStage=!earned.count?@"W5 无通过校验的已拥有徽章":(!MCDNativeBadgeImages.count?@"W6 等待原生图片":@"W7 已采集");
 }
 
 // ---- Independent, local SceneKit copy. No native renderer or URL loader. ----
@@ -302,6 +323,26 @@ static BOOL MCDNativeBadgeCharge(NSUInteger *spent,NSUInteger bytes,NSUInteger l
     if(bytes>limit||*spent>limit-bytes)return NO;*spent+=bytes;return YES;
 }
 static BOOL MCDNativeBadgeMatrixSafe(SCNMatrix4 m);
+// The original app GLTFSCNSceneSource supplies CGImageRef for standard
+// and WebP textures, not exclusively UIImage. Match the actual runtime
+// CGImage class from a locally created one-pixel image before CF type
+// inspection; never probe an arbitrary app object as a CF object.
+static CGImageRef MCDNativeBadgeDirectCGImage(id value){
+    static Class imageClass=Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx=color?CGBitmapContextCreate(NULL,1,1,8,4,color,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big):NULL;
+        if(color)CGColorSpaceRelease(color);
+        if(!ctx)return;
+        CGImageRef image=CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        if(image){imageClass=object_getClass((__bridge id)image);CGImageRelease(image);}
+    });
+    if(!imageClass||object_getClass(value)!=imageClass)return NULL;
+    CFTypeRef type=(__bridge CFTypeRef)value;
+    return CFGetTypeID(type)==CGImageGetTypeID()?(CGImageRef)type:NULL;
+}
 static BOOL MCDNativeBadgeCopyTexture(id value,MCDNativeBadgeCopyState *state,id *out){
     *out=nil;if(!value)return YES;
     if([value isKindOfClass:NSNumber.class]){*out=[value copy];return YES;}
@@ -309,8 +350,14 @@ static BOOL MCDNativeBadgeCopyTexture(id value,MCDNativeBadgeCopyState *state,id
         CGColorRef cg=[(UIColor *)value CGColor];if(!cg)return NO;
         *out=[UIColor colorWithCGColor:cg];return *out!=nil;
     }
-    if(![value isKindOfClass:UIImage.class])return NO;
-    UIImage *im=value;CGImageRef source=im.CGImage;if(!source||im.imageOrientation!=UIImageOrientationUp)return NO;
+    CGImageRef source=NULL;
+    BOOL nativeCGImage=NO;
+    if([value isKindOfClass:UIImage.class]){
+        UIImage *im=value;if(im.imageOrientation!=UIImageOrientationUp)return NO;source=im.CGImage;
+    }else{
+        source=MCDNativeBadgeDirectCGImage(value);nativeCGImage=source!=NULL;
+    }
+    if(!source)return NO;
     size_t w=CGImageGetWidth(source),h=CGImageGetHeight(source);
     if(!w||!h||w>4096||h>4096)return NO;
     // Native geometry is displayed in a ~200 px render surface. Bound
@@ -328,6 +375,8 @@ static BOOL MCDNativeBadgeCopyTexture(id value,MCDNativeBadgeCopyState *state,id
     CGContextDrawImage(ctx,CGRectMake(0,0,cw,ch),source);
     CGImageRef copy=CGBitmapContextCreateImage(ctx);CGContextRelease(ctx);
     if(!copy)return NO;
+    // Return the same supported type, from our bounded independent pixels.
+    if(nativeCGImage){*out=CFBridgingRelease(copy);return *out!=nil;}
     UIImage *image=[UIImage imageWithCGImage:copy];CGImageRelease(copy);*out=image;return image!=nil;
     // No URL/string/file/AVPlayer/Metal mutable texture/material scene.
 }
@@ -337,18 +386,22 @@ static BOOL MCDNativeBadgeCopyProperty(SCNMaterialProperty *from,SCNMaterialProp
     to.wrapS=from.wrapS;to.wrapT=from.wrapT;to.minificationFilter=from.minificationFilter;
     to.magnificationFilter=from.magnificationFilter;to.mipFilter=from.mipFilter;
     to.maxAnisotropy=from.maxAnisotropy;to.contentsTransform=from.contentsTransform;
+    // glTF packs metalness/roughness/AO into specific color channels.
+    // Losing the original component mask changes the material visually.
+    to.textureComponents=from.textureComponents;
     return YES;
 }
 static SCNMaterial *MCDNativeBadgeCopyMaterial(SCNMaterial *m,MCDNativeBadgeCopyState *state){
     if(!MCDNativeBadgeSystemSceneObject(m,SCNMaterial.class)||m.program||m.shaderModifiers.count||++state->materials>120)return nil;
     if(![@[SCNLightingModelPhysicallyBased,SCNLightingModelBlinn,SCNLightingModelPhong,SCNLightingModelLambert,SCNLightingModelConstant] containsObject:m.lightingModelName?:@""])return nil;
     SCNMaterial *n=[SCNMaterial material];n.lightingModelName=m.lightingModelName;n.doubleSided=m.doubleSided;
+    n.locksAmbientWithDiffuse=m.locksAmbientWithDiffuse;
     n.blendMode=m.blendMode;n.cullMode=m.cullMode;n.transparency=m.transparency;n.transparencyMode=m.transparencyMode;
     n.readsFromDepthBuffer=m.readsFromDepthBuffer;n.writesToDepthBuffer=m.writesToDepthBuffer;
     n.colorBufferWriteMask=m.colorBufferWriteMask;n.fillMode=m.fillMode;n.shininess=m.shininess;n.fresnelExponent=m.fresnelExponent;
     SCNMaterialProperty *src[]={m.diffuse,m.ambient,m.specular,m.emission,m.transparent,m.reflective,m.multiply,m.normal,m.displacement,m.ambientOcclusion,m.selfIllumination,m.metalness,m.roughness,m.clearCoat,m.clearCoatRoughness};
     SCNMaterialProperty *dst[]={n.diffuse,n.ambient,n.specular,n.emission,n.transparent,n.reflective,n.multiply,n.normal,n.displacement,n.ambientOcclusion,n.selfIllumination,n.metalness,n.roughness,n.clearCoat,n.clearCoatRoughness};
-    for(NSUInteger i=0;i<sizeof(src)/sizeof(src[0]);i++)if(!MCDNativeBadgeCopyProperty(src[i],dst[i],state))return nil;
+    for(NSUInteger i=0;i<sizeof(src)/sizeof(src[0]);i++)if(!MCDNativeBadgeCopyProperty(src[i],dst[i],state)){MCDNativeBadgeCopyStage=@"C6t 普通贴图格式或预算";return nil;}
     return n;
 }
 static BOOL MCDNativeBadgeVertexBytes(NSUInteger length,NSInteger count,NSInteger components,NSInteger bytes,NSInteger offset,NSInteger stride){
@@ -407,7 +460,7 @@ static SCNGeometry *MCDNativeBadgeCopyGeometry(SCNGeometry *g,MCDNativeBadgeCopy
         if(!copy)return nil;copy.primitiveRange=range;[newElements addObject:copy];
     }
     NSMutableArray *materials=[NSMutableArray array];
-    for(SCNMaterial *m in g.materials){SCNMaterial *copy=MCDNativeBadgeCopyMaterial(m,state);if(!copy)return nil;[materials addObject:copy];}
+    for(SCNMaterial *m in g.materials){MCDNativeBadgeCopyStage=@"C6m 材质结构";SCNMaterial *copy=MCDNativeBadgeCopyMaterial(m,state);if(!copy)return nil;[materials addObject:copy];}
     SCNGeometry *copy=[SCNGeometry geometryWithSources:newSources elements:newElements];
     copy.materials=materials;return copy;
 }
@@ -427,7 +480,7 @@ static BOOL MCDNativeBadgeCopyNode(SCNNode *source,SCNNode *dest,MCDNativeBadgeC
     dest.opacity=source.opacity;dest.renderingOrder=source.renderingOrder;dest.categoryBitMask=source.categoryBitMask;
     if(source==state->sourceModel)state->copyModel=dest;
     if(source==state->sourceCamera)state->copyCamera=dest;
-    if(source.geometry){SCNGeometry *g=MCDNativeBadgeCopyGeometry(source.geometry,state);if(!g)return NO;dest.geometry=g;}
+    if(source.geometry){MCDNativeBadgeCopyStage=@"C6g 几何结构";SCNGeometry *g=MCDNativeBadgeCopyGeometry(source.geometry,state);if(!g)return NO;dest.geometry=g;MCDNativeBadgeCopyStage=@"C6 节点结构";}
     if(source.camera){
         SCNCamera *c=source.camera;
         if(!MCDNativeBadgeSystemSceneObject(c,SCNCamera.class)||!isfinite(c.fieldOfView)||c.fieldOfView<=0||
@@ -461,11 +514,11 @@ static BOOL MCDNativeBadgeCopyNode(SCNNode *source,SCNNode *dest,MCDNativeBadgeC
     return YES;
 }
 static NSDictionary *MCDNativeBadgeCopyNativeScene(SCNView *native,SCNNode *model,SCNNode *camera){
-    if(!native.scene||native.pointOfView!=camera||!model||!camera||!camera.camera)return nil;
+    if(!native.scene||native.pointOfView!=camera||!model||!camera||!camera.camera){MCDNativeBadgeCopyStage=@"C1 场景或相机";return nil;}
     // Native detail is a square render surface. Do not guess a crop for
     // non-square or yet-unlaid-out model views.
     CGSize s=native.bounds.size;
-    if(!isfinite(s.width)||!isfinite(s.height)||s.width<40||s.height<40||s.width/s.height<.8||s.width/s.height>1.25)return nil;
+    if(!isfinite(s.width)||!isfinite(s.height)||s.width<40||s.height<40||s.width/s.height<.8||s.width/s.height>1.25){MCDNativeBadgeCopyStage=@"C2 视图尺寸";return nil;}
     SCNScene *original=native.scene,*copy=[SCNScene scene];MCDNativeBadgeCopyState state={0};
     state.sourceModel=model;state.sourceCamera=camera;
     id env=original.lightingEnvironment.contents;
@@ -473,15 +526,18 @@ static NSDictionary *MCDNativeBadgeCopyNativeScene(SCNView *native,SCNNode *mode
     // URLForResource:withExtension: call and the IPA asset. No other URL.
     if([env isKindOfClass:NSURL.class]){
         NSURL *u=env,*allowed=[NSBundle.mainBundle URLForResource:@"output_ibl" withExtension:@"ktx"];
-        if(!u.isFileURL||!allowed.isFileURL||![[u.path stringByResolvingSymlinksInPath] isEqual:[allowed.path stringByResolvingSymlinksInPath]])return nil;
+        if(!u.isFileURL||!allowed.isFileURL||![[u.path stringByResolvingSymlinksInPath] isEqual:[allowed.path stringByResolvingSymlinksInPath]]){MCDNativeBadgeCopyStage=@"C3 环境贴图来源";return nil;}
         copy.lightingEnvironment.contents=allowed;
     }else{
-        id texture=nil;if(!MCDNativeBadgeCopyTexture(env,&state,&texture))return nil;copy.lightingEnvironment.contents=texture;
+        id texture=nil;if(!MCDNativeBadgeCopyTexture(env,&state,&texture)){MCDNativeBadgeCopyStage=@"C4 环境贴图格式";return nil;}copy.lightingEnvironment.contents=texture;
     }
-    if(!isfinite(original.lightingEnvironment.intensity)||!MCDNativeBadgeMatrixSafe(original.lightingEnvironment.contentsTransform))return nil;
+    if(!isfinite(original.lightingEnvironment.intensity)||!MCDNativeBadgeMatrixSafe(original.lightingEnvironment.contentsTransform)){MCDNativeBadgeCopyStage=@"C5 环境字段";return nil;}
     copy.lightingEnvironment.intensity=original.lightingEnvironment.intensity;
     copy.lightingEnvironment.contentsTransform=original.lightingEnvironment.contentsTransform;
-    if(!MCDNativeBadgeCopyNode(original.rootNode,copy.rootNode,&state,0)||!state.copyModel||!state.copyCamera||!state.bytes)return nil;
+    MCDNativeBadgeCopyStage=@"C6 节点结构";
+    if(!MCDNativeBadgeCopyNode(original.rootNode,copy.rootNode,&state,0))return nil;
+    if(!state.copyModel||!state.copyCamera||!state.bytes){MCDNativeBadgeCopyStage=@"C7 模型为空";return nil;}
+    MCDNativeBadgeCopyStage=@"C8 已复制";
     SCNNode *localModel=state.copyModel,*localCamera=state.copyCamera;
     localModel.eulerAngles=SCNVector3Make(0,0,0); // original setAsset: initial Euler
     return @{@"scene":copy,@"model":localModel,@"camera":localCamera,@"lighting":@(native.autoenablesDefaultLighting),
@@ -490,30 +546,32 @@ static NSDictionary *MCDNativeBadgeCopyNativeScene(SCNView *native,SCNNode *mode
 static void MCDNativeBadgeHarvestDetail(UIViewController *detail){
     Class cls=MCDExactAppClass(@"MCDBadgeDetailViewController",UIViewController.class),rendererCls=MCDExactAppClass(@"MCDBadge3DView",UIView.class);
     NSString *key=MCDReadExactObjectIvar(detail,cls,"_materialCode","@\"NSString\"");
-    if(!MCDNativeBadgeMaterial(key)||![MCDNativeBadgeEarned containsObject:key])return;
+    if(!MCDNativeBadgeMaterial(key)){MCDNativeBadgeDetailStage=@"D1 材料码格式";MCDNativeBadgeCopyStage=@"C0 未尝试";return;}
+    if(![MCDNativeBadgeEarned containsObject:key]){MCDNativeBadgeDetailStage=@"D2 未证实已拥有";MCDNativeBadgeCopyStage=@"C0 未尝试";return;}
     if(MCDNativeBadgeLastDetail!=detail||![MCDNativeBadgeLastDetailMaterial isEqual:key]){
-        MCDNativeBadgeTriedDetail=NO;MCDNativeBadgeLastDetail=detail;MCDNativeBadgeLastDetailMaterial=key;
+        MCDNativeBadgeTriedDetail=NO;MCDNativeBadgeLastDetail=detail;MCDNativeBadgeLastDetailMaterial=key;MCDNativeBadgeCopyStage=@"C0 未尝试";
     }
-    if(MCDNativeBadgeScenes[key]||MCDNativeBadgeTriedDetail)return;
+    if(MCDNativeBadgeScenes[key]){MCDNativeBadgeDetailStage=@"D10 已有本机模型";MCDNativeBadgeCopyStage=@"C10 复用缓存";return;}
+    if(MCDNativeBadgeTriedDetail)return;
     UIView *renderer=MCDReadExactObjectIvar(detail,cls,"_badge3DView","@\"MCDBadge3DView\"");
-    if(!renderer||object_getClass(renderer)!=rendererCls||!MCDInside(renderer,detail.viewIfLoaded)||!MCDLive(renderer,detail.viewIfLoaded.window))return;
+    if(!renderer||object_getClass(renderer)!=rendererCls||!MCDInside(renderer,detail.viewIfLoaded)||!MCDLive(renderer,detail.viewIfLoaded.window)){MCDNativeBadgeDetailStage=@"D3 原生3D视图";return;}
     long long frames=0;unsigned char began=0,rotating=1;
     // The original renderer's didRenderScene callback invokes native
     // badge3DViewLoadSuccess before setting hasStartedAutoRotation.
     // Read the proven typed fields; never call these native methods.
     if(!MCDNativeBadgeReadScalar(renderer,rendererCls,"_renderedFrameCount","q",&frames,sizeof(frames))||frames<3||
        !MCDNativeBadgeReadScalar(renderer,rendererCls,"_hasStartedAutoRotation","B",&began,1)||began!=1||
-       !MCDNativeBadgeReadScalar(renderer,rendererCls,"_isAutoRotating","B",&rotating,1)||rotating!=0)return;
+       !MCDNativeBadgeReadScalar(renderer,rendererCls,"_isAutoRotating","B",&rotating,1)||rotating!=0){MCDNativeBadgeDetailStage=@"D4 等待渲染/旋转完成";return;}
     SCNView *scene=MCDReadExactObjectIvar(renderer,rendererCls,"_sceneView","@\"SCNView\"");
     SCNNode *model=MCDReadExactObjectIvar(renderer,rendererCls,"_modelNode","@\"SCNNode\"");
     SCNNode *camera=MCDReadExactObjectIvar(renderer,rendererCls,"_cameraNode","@\"SCNNode\"");
     if(!MCDNativeBadgeSystemSceneObject(scene,SCNView.class)||!MCDNativeBadgeSystemSceneObject(model,SCNNode.class)||
-       !MCDNativeBadgeSystemSceneObject(camera,SCNNode.class)||!MCDInside(scene,renderer)||!MCDLive(scene,detail.viewIfLoaded.window))return;
+       !MCDNativeBadgeSystemSceneObject(camera,SCNNode.class)||!MCDInside(scene,renderer)||!MCDLive(scene,detail.viewIfLoaded.window)){MCDNativeBadgeDetailStage=@"D5 SceneKit对象";return;}
     for(UIGestureRecognizer *g in scene.gestureRecognizers)
         if(g.state==UIGestureRecognizerStateBegan||g.state==UIGestureRecognizerStateChanged)return;
-    MCDNativeBadgeTriedDetail=YES;NSDictionary *local=nil;
-    @try{local=MCDNativeBadgeCopyNativeScene(scene,model,camera);}@catch(__unused NSException *exception){local=nil;}
-    if(!local)return;
+    MCDNativeBadgeTriedDetail=YES;MCDNativeBadgeDetailStage=@"D6 尝试复制";NSDictionary *local=nil;
+    @try{local=MCDNativeBadgeCopyNativeScene(scene,model,camera);}@catch(__unused NSException *exception){local=nil;MCDNativeBadgeCopyStage=@"C9 复制异常";}
+    if(!local){MCDNativeBadgeDetailStage=@"D7 复制失败";return;}
     // Limit memory to three independently copied scenes, discard oldest
     // before storing the next. No scene/disk cache survives this session.
     NSUInteger total=[local[@"cost"] unsignedIntegerValue],budget=18*1024*1024;
@@ -523,7 +581,8 @@ static void MCDNativeBadgeHarvestDetail(UIViewController *detail){
         total-=[MCDNativeBadgeScenes[old][@"cost"] unsignedIntegerValue];
         [MCDNativeBadgeSceneOrder removeObjectAtIndex:0];[MCDNativeBadgeScenes removeObjectForKey:old];[MCDNativeBadgeFailedScenes removeObject:old];
     }
-    if(total>budget)return;
+    if(total>budget){MCDNativeBadgeDetailStage=@"D8 场景缓存预算";return;}
+    MCDNativeBadgeDetailStage=@"D9 已取得模型";
     MCDNativeBadgeScenes[key]=local;[MCDNativeBadgeSceneOrder addObject:key];[MCDNativeBadgeFailedScenes removeObject:key];
     MCDNativeBadgeSelectDefault();MCDNativeBadgeUpdateFinding();
 }
@@ -564,15 +623,24 @@ static void MCDNativeBadgePreviewRefresh(UIWindow *w,UIViewController *top){
         }
     }
     int route=MCDNativeBadgeRoute(w,actual);
-    if(!route){MCDNativeBadgePreviewForget();return;}
+    if(!route){
+        Class wall=MCDExactAppClass(@"MCDBadgeViewController",UIViewController.class);
+        Class detail=MCDExactAppClass(@"MCDBadgeDetailViewController",UIViewController.class);
+        if(MCDNativeBadgePreviewEnabled&&actual&&((wall&&object_getClass(actual)==wall)||(detail&&object_getClass(actual)==detail)))
+            MCDNativeBadgeRouteStage=MCDNativeBadgeRootScope(w,root)?@"P1 徽章路径校验":@"P2 根页范围校验";
+        MCDNativeBadgePreviewForget();return;
+    }
+    if(route==2)MCDNativeBadgeRouteStage=@"P3 已进入徽章墙";
+    else if(route==3)MCDNativeBadgeRouteStage=@"P4 已进入详情";
     if(!nativeTable||nativeTable!=MCDMineScopedTable||!MCDMineScopedIdentity(nativeTable)){
+        if(route!=1)MCDNativeBadgeRouteStage=@"P5 原表校验";
         MCDNativeBadgeForgetOnMineRebind(w,root,route);return;
     }
     if(MCDNativeBadgeOwner!=root||MCDNativeBadgeWindow!=w||MCDNativeBadgeOwnerTable!=nativeTable){
         MCDNativeBadgeForgetOnMineRebind(w,root,route);
         // Start an epoch only on the verified Mine root, never on a
         // detached/unknown badge page or another account's reused view.
-        if(route!=1)return;
+        if(route!=1){MCDNativeBadgeRouteStage=@"P6 会话未建立";return;}
         MCDNativeBadgeOwner=root;MCDNativeBadgeWindow=w;MCDNativeBadgeOwnerTable=nativeTable;
     }
     if(route==1){
@@ -706,8 +774,8 @@ static void MCDNativeBadgeRenderReady(SCNView *view,NSUInteger generation){
     if(!MCDNativeBadgeOwnedOverlay(view,view.superview,MCDNativeBadgeGestureCard)||
        !MCDNativeBadgeCardContext(MCDNativeBadgeGestureCard)){MCDNativeBadgeDropRenderer();return;}
     BOOL visible=NO;@try{visible=MCDNativeBadgeImageNonblank([view snapshot]);}@catch(__unused NSException *exception){visible=NO;}
-    if(!visible){if(MCDNativeBadgeDrawMaterial)[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];MCDNativeBadgeDropRenderer();return;}
-    MCDNativeBadgeRenderReadyFlag=YES;view.alpha=1;
+    if(!visible){MCDNativeBadgeRenderStage=@"R6 首帧空白";if(MCDNativeBadgeDrawMaterial)[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];MCDNativeBadgeDropRenderer();return;}
+    MCDNativeBadgeRenderStage=@"R7 首帧可见";MCDNativeBadgeRenderReadyFlag=YES;view.alpha=1;
     SCNNode *model=MCDNativeBadgeDrawModel;
     if(!model||UIAccessibilityIsReduceMotionEnabled()){MCDNativeBadgeDropRenderer();return;}
     // Original ARM64 startAutoRotate360: duration 1.580000043 s,
@@ -720,7 +788,7 @@ static void MCDNativeBadgeRenderReady(SCNView *view,NSUInteger generation){
         [SCNTransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithControlPoints:.59f :1.47f :.70f :1.f]];
         model.eulerAngles=SCNVector3Make(0,model.eulerAngles.y-2*M_PI,0);rotated=YES;
     }@catch(__unused NSException *exception){}@finally{[SCNTransaction commit];}
-    if(!rotated){if(MCDNativeBadgeDrawMaterial)[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];MCDNativeBadgeDropRenderer();return;}
+    if(!rotated){MCDNativeBadgeRenderStage=@"R8 旋转失败";if(MCDNativeBadgeDrawMaterial)[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];MCDNativeBadgeDropRenderer();return;}
     __weak SCNView *expected=view;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1700*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         SCNView *same=expected;UIView *card=MCDNativeBadgeGestureCard;
@@ -732,10 +800,10 @@ static void MCDNativeBadgeRenderReady(SCNView *view,NSUInteger generation){
         }
         if(settled.CGImage&&CGImageGetWidth(settled.CGImage)<=512&&CGImageGetHeight(settled.CGImage)<=512&&
            MCDNativeBadgeImageNonblank(settled)){
-            MCDNativeBadgeSettledFrame=settled;MCDNativeBadgeSettledMaterial=MCDNativeBadgeDrawMaterial;
+            MCDNativeBadgeRenderStage=@"R9 延时采样末帧非空";MCDNativeBadgeSettledFrame=settled;MCDNativeBadgeSettledMaterial=MCDNativeBadgeDrawMaterial;
             MCDNativeBadgeSettledStyle=WideStyle;MCDNativeBadgeSettledDark=card.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark;
             MCDNativeBadgeInvalidateBodyCaches();
-        }else if(MCDNativeBadgeDrawMaterial)[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];
+        }else if(MCDNativeBadgeDrawMaterial){MCDNativeBadgeRenderStage=@"R10 最终帧无效";[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];}
         MCDNativeBadgeDropRenderer(); // no idle GPU surface in steady Mine
         if(MCDNativeBadgeCardContext(card)&&!MCDRootLayoutBusy&&!MCDUpdatingHeights){
             WideNeedsPaint=YES;WideDress(card,YES);MCDNativeBadgePreviewReconcile(card);
@@ -747,7 +815,7 @@ static void MCDNativeBadgePreviewReconcile(UIView *card){
     NSArray *available=MCDNativeBadgeAvailable();
     if(MCDNativeBadgeCallbackBusy()||MCDNativeBadgeRetiringViews.count)return;
     if(MCDMineShield||MCDBadgeReturnCover){if(MCDNativeBadgeView)MCDNativeBadgeDropRenderer();return;}
-    if(!available.count||!MCDNativeBadgeDisk(card,&disk)){MCDNativeBadgePreviewDetach();return;}
+    if(!available.count||!MCDNativeBadgeDisk(card,&disk)){if(MCDNativeBadgePreviewEnabled&&MCDNativeBadgeScenes.count)MCDNativeBadgeRenderStage=!available.count?@"R1 无静态图":@"R2 卡片区域未通过";MCDNativeBadgePreviewDetach();return;}
     if(MCDNativeBadgeGestureCard!=card||!CGRectEqualToRect(MCDNativeBadgeRect,disk)){
         MCDNativeBadgePreviewDetach();MCDNativeBadgeGestureCard=card;MCDNativeBadgeRect=disk;
     }
@@ -769,6 +837,7 @@ static void MCDNativeBadgePreviewReconcile(UIView *card){
     if(MCDNativeBadgeSettledFrame)MCDNativeBadgeClearSettled();
     NSDictionary *local=material&&[MCDNativeBadgeEarned containsObject:material]?MCDNativeBadgeScenes[material]:nil;
     if(!local||!MCDNativeBadgeImages[material]||[MCDNativeBadgeFailedScenes containsObject:material]||UIAccessibilityIsReduceMotionEnabled()){
+        if(MCDNativeBadgeScenes.count&&(!material||![MCDNativeBadgeFailedScenes containsObject:material]))MCDNativeBadgeRenderStage=UIAccessibilityIsReduceMotionEnabled()?@"R3 系统减弱动态效果":(!local?@"R4 选中徽章没有模型":@"R1 无静态图");
         if(MCDNativeBadgeView)MCDNativeBadgeDropRenderer();return;
     }
     if(MCDNativeBadgeView&&[MCDNativeBadgeDrawMaterial isEqual:material]&&MCDNativeBadgeOwnedOverlay(MCDNativeBadgeView,card.superview,card))return;
@@ -776,7 +845,7 @@ static void MCDNativeBadgePreviewReconcile(UIView *card){
     SCNView *view=nil;
     @try{view=[[SCNView alloc] initWithFrame:disk options:@{SCNPreferredRenderingAPIKey:@(SCNRenderingAPIMetal)}];}
     @catch(__unused NSException *exception){view=nil;}
-    if(!view){[MCDNativeBadgeFailedScenes addObject:material];return;}
+    if(!view){MCDNativeBadgeRenderStage=@"R5 无法创建渲染视图";[MCDNativeBadgeFailedScenes addObject:material];return;}
     @try{
     view.userInteractionEnabled=NO;view.accessibilityElementsHidden=YES;view.isAccessibilityElement=NO;
     view.opaque=NO;view.clipsToBounds=YES;view.layer.cornerRadius=disk.size.width/2;
@@ -791,16 +860,16 @@ static void MCDNativeBadgePreviewReconcile(UIView *card){
     NSUInteger generation=++MCDNativeBadgeGeneration;
     MCDNativeBadgeRenderGate=[MCDLab66BadgeRenderGate new];MCDNativeBadgeRenderGate.ownedView=view;MCDNativeBadgeRenderGate.generation=generation;
     view.delegate=MCDNativeBadgeRenderGate;
-    [card.superview addSubview:view];view.playing=YES;
+    MCDNativeBadgeRenderStage=@"R11 等待首帧";[card.superview addSubview:view];view.playing=YES;
     // If this device does not render the proven model, preserve the
     // already drawn native static icon instead of showing a blank disc.
     __weak SCNView *expected=view;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,600*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         if(!expected||expected!=MCDNativeBadgeView||generation!=MCDNativeBadgeGeneration||MCDNativeBadgeRenderReadyFlag)return;
-        if(MCDNativeBadgeDrawMaterial)[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];MCDNativeBadgeDropRenderer();
+        MCDNativeBadgeRenderStage=@"R12 首帧超时";if(MCDNativeBadgeDrawMaterial)[MCDNativeBadgeFailedScenes addObject:MCDNativeBadgeDrawMaterial];MCDNativeBadgeDropRenderer();
     });
     }@catch(__unused NSException *exception){
-        [MCDNativeBadgeFailedScenes addObject:material];
+        MCDNativeBadgeRenderStage=@"R13 渲染异常";[MCDNativeBadgeFailedScenes addObject:material];
         MCDNativeBadgeDropRenderer();
         [view removeFromSuperview];
     }

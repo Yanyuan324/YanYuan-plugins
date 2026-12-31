@@ -27,6 +27,8 @@
 static BOOL MCDSkipText(UIView *v);
 static BOOL MCDNativeBadgePreviewEnabled=NO;
 static NSString *MCDNativeBadgeFinding;
+static NSString *MCDNativeBadgeTrace(void);
+static void MCDNativeBadgeResetTrace(void);
 static void MCDNativeBadgePreviewDetach(void);
 static void MCDNativeBadgePreviewForget(void);
 static void MCDNativeBadgePreviewRefresh(UIWindow *w,UIViewController *top);
