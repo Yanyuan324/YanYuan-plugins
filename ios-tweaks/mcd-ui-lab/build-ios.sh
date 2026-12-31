@@ -43,6 +43,7 @@ python3 -B test_home_scroll_lock.py
 python3 -B test_badge_return_policy.py
 python3 -B test_native_badge_v66_policy.py
 python3 -B test_native_badge_texture_policy.py
+python3 -B test_native_badge_catalog_policy.py
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "iOS SDK: $sdk_version"
 [[ "${sdk_version%%.*}" -ge 26 ]] || { echo "iOS 26 SDK required for real Liquid Glass API"; exit 1; }

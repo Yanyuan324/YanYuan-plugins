@@ -74,3 +74,46 @@ assert "MCDMenuRestoreFrame(newC,cr,newC,bannerEnd,&roundC)" in src
 assert "CGRectGetMinY(roundC)<bannerEnd-0.5" in src
 assert "MCDMenuTopView==top" in src and "MCDMenuBannerNewStripSafe(parent,banner,category,product,MCDMenuOriginalCategory,MCDMenuOriginalProduct" in src
 print("100,000 menu layout-restore models passed",states,"(not UIKit execution)")
+
+# Delivery branch: IPA proves the banner is inside a mixed native table row.
+# Read-only probing is opt-in and cannot be mistaken for successful hiding.
+probe=src.split('static void MCDMenuDeliveryProbe(',1)[1].split('static void MCDApplyMenuBanner(',1)[0]
+assert 'MCDLogRecording' not in probe
+assert 'product.visibleCells' in probe and 'if(++inspected>24)break;' in probe
+assert 'MCDProductLisCardCell' in probe and 'MCDProductListCardBanner' in probe
+assert 'MCDSweetServiceBannerView' in probe and 'MCDProductListCouponView' in probe and 'MccafePointView' in probe
+assert 'c.firstAttribute==NSLayoutAttributeTop' in probe and 'c.secondAttribute==NSLayoutAttributeBottom' in probe
+for bad in ('reloadData','layoutIfNeeded','setNeedsLayout','setContentOffset','setDelegate:','setDataSource:', '.hidden=', '.frame=', '.constant=', 'valueForKey:', 'invoke','URLSession','MCDLogRecord(@"menu_delivery_card",ad'):
+    assert bad not in probe, bad
+assert 'if(!dt)MCDMenuDeliveryProbe(w,content,cc);' in src
+assert src.index('MCDSensitiveController(root)') < src.index('if(!dt)MCDMenuDeliveryProbe')
+# No restoration/ownership gates altered; actual delivery state is uncertain
+# until these flags are collected on a device.
+print('Delivery native mixed-card diagnosis scope: PASS (read-only; no UIKit execution)')
+
+assert 'now-MCDMenuDeliveryProbeAt<0.5' in probe
+assert 'MCDMenuDeliveryFinding=[structureSummary stringByAppendingFormat:' in probe
+assert 'MCDMenuDeliveryCardSummary=nil;MCDMenuDeliveryProbeOwner=content' in probe
+assert 'MCDMenuDeliveryFinding=@"麦乐送结构：等待原生布局"' in probe
+assert 'standalone.superview==product.superview&&standalone.superview==category.superview' in probe
+assert 'MCDMenuDeliveryMeasure(CGRectGetMinY(category.frame)-CGRectGetMaxY(coupon.frame))' in probe
+main=(Path(__file__).parent/"MCDUILab.m").read_text()
+settings=(Path(__file__).parent/"MCDSettings14.inc").read_text()
+assert 'static NSString *MCDMenuDeliveryFinding=@"麦乐送结构：尚未采样";' in main
+assert 'MCDMenuBannerFinding,MCDMenuDeliveryFinding,MCDColdStatus(),MCDDiagStatus()' in settings
+# One scan can hold proof only for its own controller; no unpaired overwrite
+# from later offscreen scrolling or other pages; new owner clears it.
+def capture(prev, state, owner, structure, card):
+    if owner is None: return prev
+    if prev and prev[0]!=owner: prev=None
+    if not state: return prev
+    if card is not None:return (owner,structure,card)
+    if prev and prev[2] is not None:return prev
+    return (owner,structure,None)
+x=capture(None,True,1,(103,1,0,166,0),(1,0,1,166,166))
+assert capture(x,True,1,(103,1,0,0,0),None)==x
+assert capture(x,True,None,None,None)==x
+assert capture(x,True,1,(103,1,0,154,0),(2,0,1,154,154))[1][-2]==154
+assert capture(x,True,2,(103,1,0,0,0),None)[2] is None
+assert capture(x,False,2,None,None) is None
+print("Delivery status retained complete latest in-memory observation; source-only checks PASS")

@@ -142,7 +142,7 @@ assert "MCDKeyboard=YES; MCDBadgeReturnReset(); MCDNativeBadgePreviewForget();" 
 
 # Four independent 6.3 P1 regressions, source contracts plus directed models.
 assert s.count("MCDNativeBadgeSelectDefault();MCDNativeBadgeUpdateFinding();")==2
-assert "MCDNativeBadgeImages[key]&&MCDNativeBadgeScenes[key]" in s
+assert "MCDNativeBadgeImages[key]&&\n        MCDNativeBadgeScenes[key]" in s
 assert "WideArtHasNativePreview=usingPreview;WideArtNativeEpoch=previewEpoch" in wide
 assert "if(WideArtHasNativePreview){WideUndress();WideNeedsPaint=YES;}" in s
 assert "MCDMineShieldResetState();" in s and "}else MCDBadgeReturnReset();" in s
@@ -198,11 +198,13 @@ print("6.3 integration P1 same-root pop/detached host/replace table neutral dead
 # Settled route may finish early while the same-root no-gray deadline remains.
 # Both not-yet-bound and already-bound new table paths clear all pixels
 # and restore only the scalar deadline; no renewal and no account transfer.
-assert s.count("MCDNativeBadgeForgetOnMineRebind(w,root,route)")==2
+assert s.count("MCDNativeBadgeForgetOnMineRebind(w,root,route,")==2
 rebind=s.split("static void MCDNativeBadgeForgetOnMineRebind(",1)[1].split("\n}",1)[0]
 assert "route==1&&MCDNativeBadgeOwner==root&&MCDNativeBadgeWindow==w" in rebind
-assert rebind.index("MCDBadgeReturnNeutralDeadlineForRoot(root,w)")<rebind.index("MCDNativeBadgePreviewForget();")<rebind.index("MCDBadgeReturnRestoreNeutralDeadline(root,w,neutral)")
+assert rebind.index("MCDBadgeReturnNeutralDeadlineForRoot(root,w)")<rebind.index("MCDNativeBadgeForgetWithReason(reason);")<rebind.index("MCDBadgeReturnRestoreNeutralDeadline(root,w,neutral)")
 assert "MCDBadgeReturnBeforeAppear" not in rebind
+forget_reason=s.split("static void MCDNativeBadgeForgetWithReason(",1)[1].split("\n}",1)[0]
+assert "MCDNativeBadgePreviewForget();" in forget_reason and "if(hadSession)MCDNativeBadgeResetStage=reason;" in forget_reason
 for same_root,same_window,root_route,secure,table_ready in product((False,True),repeat=5):
     original_deadline=650;now=450
     restored=original_deadline if same_root and same_window and root_route and secure else 0

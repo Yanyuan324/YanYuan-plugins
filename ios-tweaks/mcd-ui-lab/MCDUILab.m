@@ -695,6 +695,7 @@ static BOOL MCDMarketingEnabled=NO, MCDYellowEnabled=NO, MCDShortcutsEnabled=NO;
 static BOOL MCDHomeScrollEnabled=NO;
 static BOOL MCDMenuBannerEnabled=NO;
 static NSString *MCDMenuBannerFinding=@"菜单营销横幅：未开启";
+static NSString *MCDMenuDeliveryFinding=@"麦乐送结构：尚未采样";
 static void MCDRestoreMenuBanner(void);
 static void MCDApplyHomeScroll(UIWindow *w,UIViewController *root);
 static __weak UITableView *MCDHomeScrollOwned;

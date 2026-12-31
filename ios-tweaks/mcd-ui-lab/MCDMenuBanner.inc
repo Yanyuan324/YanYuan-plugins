@@ -105,6 +105,126 @@ static BOOL MCDMenuBannerNewStripSafe(UIView *parent,UIView *banner,UIView *cate
     }
     return YES;
 }
+// V68: original delivery native layout is not the standalone DT banner.
+// MCDProductListContentView.perpareListReload: adds a mixed
+// MCDProductLisCardCell, with category.top constrained to couponView.bottom.
+// Never infer that the whole card is marketing: secondCard can also contain
+// native coupons, McCafe points and sweet-service content. Read-only,
+// scalar diagnostics distinguish the two native promotion subclasses.
+// Only an in-memory latest successful scan; settings displays it even after
+// leaving the menu. No payload, identity, text, network or persistent storage.
+static __weak UIView *MCDMenuDeliveryProbeOwner;
+static CFTimeInterval MCDMenuDeliveryProbeAt;
+static NSString *MCDMenuDeliveryCardSummary;
+static NSInteger MCDMenuDeliveryMeasure(CGFloat n){
+    return isfinite(n)&&fabs(n)<=2048?(NSInteger)llround(n):9999;
+}
+static void MCDMenuDeliveryProbe(UIWindow *w,UIView *content,Class cc){
+    if(!w||!content||object_getClass(content)!=cc)return;
+    CFTimeInterval now=CACurrentMediaTime();
+    BOOL sameOwner=MCDMenuDeliveryProbeOwner==content;
+    if(sameOwner&&now-MCDMenuDeliveryProbeAt<0.5)return;
+    if(!sameOwner){
+        MCDMenuDeliveryCardSummary=nil;MCDMenuDeliveryProbeOwner=content;
+        MCDMenuDeliveryFinding=@"麦乐送结构：等待原生布局";
+    }
+    MCDMenuDeliveryProbeAt=now;
+    UITableView *product=MCDReadExactObjectIvar(content,cc,"_productList","@\"MCDProductListTableView\"");
+    UIView *category=MCDReadExactObjectIvar(content,cc,"_categoryList","@\"MCDCategoryListView\"");
+    UIView *coupon=MCDReadExactObjectIvar(content,cc,"_couponView","@\"UIView\"");
+    Class pc=MCDExactAppClass(@"MCDProductListTableView",UITableView.class);
+    Class kc=MCDExactAppClass(@"MCDCategoryListView",UIView.class);
+    if(!pc||!kc||object_getClass(product)!=pc||object_getClass(category)!=kc||
+       !MCDInside(product,content)||!MCDInside(category,content)||!MCDLive(product,w)||!MCDLive(category,w))return;
+    BOOL couponExact=coupon&&object_getClass(coupon)==UIView.class&&coupon.superview==content;
+    // Only fixed flags: no address, store, product name, text, data source
+    // payload or customer information. No reload, scrolling or layout writes.
+    unsigned structure=(product.superview==content?1:0)|(category.superview==content?2:0)|
+        (couponExact?4:0)|(product.translatesAutoresizingMaskIntoConstraints?8:0)|
+        (category.translatesAutoresizingMaskIntoConstraints?16:0)|
+        (product.delegate==content?32:0)|(product.dataSource==content?64:0);
+    BOOL categoryCouponAnchor=NO;
+    NSUInteger constraintBudget=128;
+    if(couponExact)for(NSLayoutConstraint *c in content.constraints){
+        if(!constraintBudget--)break;
+        if(c.active&&c.relation==NSLayoutRelationEqual&&fabs(c.multiplier-1)<0.0001&&
+           ((c.firstItem==category&&c.firstAttribute==NSLayoutAttributeTop&&c.secondItem==coupon&&c.secondAttribute==NSLayoutAttributeBottom)||
+            (c.secondItem==category&&c.secondAttribute==NSLayoutAttributeTop&&c.firstItem==coupon&&c.firstAttribute==NSLayoutAttributeBottom)))categoryCouponAnchor=YES;
+    }
+    UIView *standalone=MCDReadExactObjectIvar(content,cc,"_banner","@\"MCDProductListBanner\"");
+    BOOL standaloneExact=standalone&&object_getClass(standalone)==MCDExactAppClass(@"MCDProductListBanner",UIView.class);
+    BOOL standaloneAttached=standaloneExact&&MCDInside(standalone,content)&&standalone.superview!=nil;
+    BOOL standaloneSibling=standaloneAttached&&standalone.superview==product.superview&&standalone.superview==category.superview;
+    BOOL standaloneVisible=standaloneAttached&&MCDLive(standalone,w);
+    NSUInteger count=standaloneExact?MCDMenuNativeBannerData(standalone).count:0;
+    unsigned stand=(standaloneExact?1:0)|(standaloneAttached?2:0)|(standaloneSibling?4:0)|(standaloneVisible?8:0)|
+        ((count>0&&count<=64)?16:0)|((standaloneSibling&&MCDMenuBannerFrameLayout(standalone.superview,standalone,category,product))?32:0);
+    NSInteger couponH=couponExact?MCDMenuDeliveryMeasure(coupon.frame.size.height):9999;
+    NSInteger couponGap=(couponExact&&category.superview==content)?
+        MCDMenuDeliveryMeasure(CGRectGetMinY(category.frame)-CGRectGetMaxY(coupon.frame)):9999;
+    // The numeric relationship is a view's size and spacing only, never
+    // screen contents. Sentinel 9999 indicates unknown/nonfinite.
+    MCDLogRecord(@"menu_delivery_structure",content,structure,categoryCouponAnchor,stand,YES);
+    MCDLogRecord(@"menu_delivery_coupon",content,couponH,couponGap,0,YES);
+    NSString *structureSummary=[NSString stringWithFormat:@"麦乐送 S%u A%d B%u C%ld/%ld",structure,categoryCouponAnchor,stand,(long)couponH,(long)couponGap];
+    if(!MCDMenuDeliveryCardSummary)
+        MCDMenuDeliveryFinding=[structureSummary stringByAppendingString:@"\n混合卡 R未知"];
+    Class cellClass=MCDExactAppClass(@"MCDProductLisCardCell",UITableViewCell.class);
+    Class mainClass=MCDExactAppClass(@"MCDProductListMainCard",UIView.class);
+    Class secondClass=MCDExactAppClass(@"MCDProductListSecondCard",UIView.class);
+    Class adClass=MCDExactAppClass(@"MCDProductListCardBanner",UIView.class);
+    Class sweetClass=MCDExactAppClass(@"MCDSweetServiceBannerView",UIView.class);
+    if(!cellClass||!mainClass||!secondClass||!adClass||!sweetClass)return;
+    NSUInteger inspected=0,adCandidates=0;
+    NSString *best=nil;CGFloat bestTop=CGFLOAT_MAX;
+    for(UITableViewCell *cell in product.visibleCells){
+        if(++inspected>24)break;
+        if(object_getClass(cell)!=cellClass||!MCDInside(cell,product)||!MCDLive(cell,w))continue;
+        UIView *main=MCDReadExactObjectIvar(cell,cellClass,"_mainCard","@\"MCDProductListMainCard\"");
+        UIView *second=MCDReadExactObjectIvar(cell,cellClass,"_secondCard","@\"MCDProductListSecondCard\"");
+        if(object_getClass(second)!=secondClass||!MCDInside(second,cell.contentView))continue;
+        UIView *ad=MCDReadExactObjectIvar(second,secondClass,"_banner","@\"MCDProductListCardBanner\"");
+        UIView *sweet=MCDReadExactObjectIvar(second,secondClass,"_sweetServiceView","@\"MCDSweetServiceBannerView\"");
+        UIView *coupons=MCDReadExactObjectIvar(second,secondClass,"_couponView","@\"MCDProductListCouponView\"");
+        UIView *points=MCDReadExactObjectIvar(second,secondClass,"_pointView","@\"MccafePointView\"");
+        BOOL adVisible=ad&&object_getClass(ad)==adClass&&ad.superview==second&&MCDLive(ad,w);
+        BOOL sweetVisible=sweet&&object_getClass(sweet)==sweetClass&&sweet.superview==second&&MCDLive(sweet,w);
+        unsigned visible=(adVisible?1:0)|(sweetVisible?2:0)|
+            ((main&&object_getClass(main)==mainClass&&MCDInside(main,cell.contentView)&&MCDLive(main,w))?4:0)|
+            ((coupons&&coupons.superview==second&&MCDLive(coupons,w))?8:0)|
+            ((points&&points.superview==second&&MCDLive(points,w))?16:0);
+        unsigned others=0;NSUInteger subviewBudget=64;
+        for(UIView *sub in second.subviews){
+            if(!subviewBudget--){others=8;break;}
+            if(sub==ad||sub==sweet||sub==coupons||sub==points||!MCDLive(sub,w))continue;
+            if(++others>=8)break;
+        }
+        // Coarse geometry only: does the live second card fill its native
+        // row, and is it made solely of a visible exact marketing view?
+        BOOL fills=second.bounds.size.height>0&&fabs(second.bounds.size.height-cell.contentView.bounds.size.height)<=3;
+        MCDLogRecord(@"menu_delivery_card",cell,visible,others,fills,YES);
+        // Only choose a currently visible exact marketing view. Do not
+        // conflate bits from separate mixed rows. Keep the latest actual
+        // promo evidence even if a later native scroll moves it offscreen.
+        CGRect visibleRect=CGRectIntersection([second convertRect:second.bounds toView:product],product.bounds);
+        if((adVisible||sweetVisible)&&!CGRectIsEmpty(visibleRect)&&!CGRectIsNull(visibleRect)){
+            adCandidates++;
+            CGFloat candidateTop=CGRectGetMinY(visibleRect);
+            if(!best||candidateTop<bestTop){
+                bestTop=candidateTop;
+                best=[NSString stringWithFormat:@"混合卡 R%u/%u/%d H%ld/%ld",visible,others,fills,
+                    (long)MCDMenuDeliveryMeasure(cell.contentView.bounds.size.height),
+                    (long)MCDMenuDeliveryMeasure(second.bounds.size.height)];
+            }
+        }
+    }
+    if(best){
+        MCDMenuDeliveryCardSummary=[best stringByAppendingFormat:@" N%lu",(unsigned long)adCandidates];
+        MCDMenuDeliveryFinding=[structureSummary stringByAppendingFormat:@"\n%@",MCDMenuDeliveryCardSummary];
+    }
+    // If only scroll/offscreen changed, retain the entire last matching
+    // structure/card observation as one pair, not mismatched measurements.
+}
 static void MCDApplyMenuBanner(UIWindow *w,UIViewController *root){
     if(MCDMenuBannerBusy)return;
     if(!MCDMenuBannerEnabled){MCDRestoreMenuBanner();MCDMenuBannerFinding=@"菜单营销横幅：未开启";return;}
@@ -123,6 +243,7 @@ static void MCDApplyMenuBanner(UIWindow *w,UIViewController *root){
     if(!content||object_getClass(content)!=cc||!MCDInside(content,root.viewIfLoaded)||!MCDLive(content,w)){
         MCDRestoreMenuBanner();MCDMenuBannerFinding=@"菜单营销横幅：等待菜单原生结构";return;
     }
+    if(!dt)MCDMenuDeliveryProbe(w,content,cc);
     UIView *banner=MCDReadExactObjectIvar(content,cc,"_banner","@\"MCDProductListBanner\"");
     UIView *category=MCDReadExactObjectIvar(content,cc,"_categoryList","@\"MCDCategoryListView\"");
     UITableView *product=MCDReadExactObjectIvar(content,cc,"_productList","@\"MCDProductListTableView\"");

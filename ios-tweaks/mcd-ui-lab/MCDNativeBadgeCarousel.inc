@@ -25,6 +25,7 @@ static NSMutableArray<NSString *> *MCDNativeBadgeSceneOrder;
 @end
 static NSMapTable<UIView *,MCDLab66BadgeImageSample *> *MCDNativeBadgeSamples;
 static NSString *MCDNativeBadgeSelected;
+static BOOL MCDNativeBadgeFirstUsableSelected;
 static __weak UIView *MCDNativeBadgeGestureCard;
 static UIPanGestureRecognizer *MCDNativeBadgePan;
 @class MCDLab66BadgeRenderGate;
@@ -160,9 +161,16 @@ static void MCDNativeBadgeForget(BOOL preserveProvenReturn){
     MCDNativeBadgeImages=nil;MCDNativeBadgeScenes=nil;MCDNativeBadgeSamples=nil;
     MCDNativeBadgeOrder=nil;MCDNativeBadgeSceneOrder=nil;MCDNativeBadgeFailedScenes=nil;
     MCDNativeBadgeLastDetail=nil;MCDNativeBadgeLastDetailMaterial=nil;MCDNativeBadgeTriedDetail=NO;
-    MCDNativeBadgeLastHarvest=0;MCDNativeBadgeUpdateFinding();
+    MCDNativeBadgeFirstUsableSelected=NO;MCDNativeBadgeLastHarvest=0;MCDNativeBadgeUpdateFinding();
 }
 static void MCDNativeBadgePreviewForget(void){MCDNativeBadgeForget(NO);}
+// Fixed reason labels; preserve the last actual cleanup instead of
+// overwriting it on subsequent refreshes without an active session.
+static void MCDNativeBadgeForgetWithReason(NSString *reason){
+    BOOL hadSession=MCDNativeBadgeOwner||MCDNativeBadgeEarned.count||MCDNativeBadgeSelected||WideArtHasNativePreview;
+    MCDNativeBadgePreviewForget();
+    if(hadSession)MCDNativeBadgeResetStage=reason;
+}
 // Scope: this retained Mine root, native exact direct badge wall and its
 // exact badge detail only. Unknown pages/identity loss/background clear the
 // authentication-session-local graphics. No account token/ID is read.
@@ -194,15 +202,25 @@ static int MCDNativeBadgeRoute(UIWindow *w,UIViewController *actual){
     if(idx==NSNotFound||idx+(NSUInteger)kind!=stack.count||object_getClass(stack[idx+1])!=wall)return 0;
     return kind;
 }
+static BOOL MCDNativeBadgeUsableScene(NSString *key){
+    return key&&[MCDNativeBadgeEarned containsObject:key]&&MCDNativeBadgeImages[key]&&
+        MCDNativeBadgeScenes[key]&&![MCDNativeBadgeFailedScenes containsObject:key];
+}
 static void MCDNativeBadgeSelectDefault(void){
-    if(MCDNativeBadgeSelected&&[MCDNativeBadgeEarned containsObject:MCDNativeBadgeSelected]&&
-       MCDNativeBadgeImages[MCDNativeBadgeSelected])return;
-    MCDNativeBadgeSelected=nil;
+    BOOL selectedImage=MCDNativeBadgeSelected&&[MCDNativeBadgeEarned containsObject:MCDNativeBadgeSelected]&&MCDNativeBadgeImages[MCDNativeBadgeSelected];
+    if(selectedImage&&MCDNativeBadgeUsableScene(MCDNativeBadgeSelected)){
+        MCDNativeBadgeFirstUsableSelected=YES;return;
+    }
+    // The first usable scene needs both resources, in either arrival order.
+    // Subsequent user choices are preserved until the session is cleared.
+    if(selectedImage&&MCDNativeBadgeFirstUsableSelected)return;
     for(NSString *key in MCDNativeBadgeOrder){
-        if([MCDNativeBadgeEarned containsObject:key]&&MCDNativeBadgeImages[key]&&MCDNativeBadgeScenes[key]){
-            MCDNativeBadgeSelected=key;MCDNativeBadgeClearSettled();MCDNativeBadgeInvalidateBodyCaches();WideNeedsPaint=YES;break;
+        if(MCDNativeBadgeUsableScene(key)){
+            MCDNativeBadgeFirstUsableSelected=YES;
+            MCDNativeBadgeSelected=key;MCDNativeBadgeClearSettled();MCDNativeBadgeInvalidateBodyCaches();WideNeedsPaint=YES;return;
         }
     }
+    if(!selectedImage)MCDNativeBadgeSelected=nil;
 }
 static void MCDNativeBadgePrune(NSArray<NSString *> *order,NSSet<NSString *> *earned){
     if(!MCDNativeBadgeImages)MCDNativeBadgeImages=[NSMutableDictionary dictionary];
@@ -224,28 +242,60 @@ static void MCDNativeBadgePrune(NSArray<NSString *> *order,NSSet<NSString *> *ea
 // Native exact library model only. Same material can repeat in native
 // aggregate/category tabs; consistent status is deduplicated, conflict
 // invalidates that material (never promote locked to unlocked).
-static BOOL MCDNativeBadgeCatalog(UIView *library,NSArray **orderOut,NSSet **earnedOut){
+// A tab is created before its badgeInfoList is fetched. The verified
+// native buildData:badgeInfoList: sets ONLY the current tab's list.
+// Distinguish a typed nil object from a missing/wrong ivar: explicit
+// metadata proof is required before skipping an inactive lazy tab.
+static BOOL MCDNativeBadgeCatalogIvar(Class cls,const char *name,const char *encoding){
+    Ivar ivar=cls?class_getInstanceVariable(cls,name):NULL;
+    const char *type=ivar?ivar_getTypeEncoding(ivar):NULL;
+    return type&&strcmp(type,encoding)==0;
+}
+static BOOL MCDNativeBadgeCatalog(UIView *library,NSArray **orderOut,NSSet **earnedOut,BOOL *currentPendingOut){
     Class cls=MCDExactAppClass(@"MCDBadgeLibraryView",UIView.class);
-    Class tabCls=NSClassFromString(@"MCDBadgeTabInfo"),infoCls=NSClassFromString(@"MCDBadgeInfo");
+    Class tabCls=MCDExactAppClass(@"MCDBadgeTabInfo",NSObject.class),infoCls=MCDExactAppClass(@"MCDBadgeInfo",NSObject.class);
+    MCDNativeBadgeWallStage=@"W4a 目录类型";
+    if(!cls||object_getClass(library)!=cls||!tabCls||!infoCls||
+       !MCDNativeBadgeCatalogIvar(cls,"_badgeTabList","@\"NSArray\"")||
+       !MCDNativeBadgeCatalogIvar(tabCls,"_badgeInfoList","@\"NSArray\"")||
+       !MCDNativeBadgeCatalogIvar(infoCls,"_materialCode","@\"NSString\"")||
+       !MCDNativeBadgeCatalogIvar(infoCls,"_unlocked","B"))return NO;
     NSArray *tabs=MCDReadExactObjectIvar(library,cls,"_badgeTabList","@\"NSArray\"");
-    if(!tabCls||!infoCls||![tabs isKindOfClass:NSArray.class]||tabs.count>80)return NO;
+    if(!tabs){MCDNativeBadgeWallStage=@"W4b 等待目录";return NO;}
+    if(![tabs isKindOfClass:NSArray.class]||tabs.count>80){MCDNativeBadgeWallStage=@"W4c 目录容量";return NO;}
+    long long current=-1;
+    if(!MCDNativeBadgeReadScalar(library,cls,"_currentTabIndex","q",&current,sizeof(current))||
+       current<0||(unsigned long long)current>=tabs.count){MCDNativeBadgeWallStage=@"W4d 当前分类";return NO;}
     NSMutableDictionary *flags=[NSMutableDictionary dictionary];NSMutableArray *order=[NSMutableArray array];
-    NSUInteger rows=0;
+    NSUInteger rows=0,index=0,loaded=0;BOOL currentPending=NO;
     for(id tab in tabs){
+        if(object_getClass(tab)!=tabCls){MCDNativeBadgeWallStage=@"W4e 分类模型";return NO;}
         NSArray *items=MCDReadExactObjectIvar(tab,tabCls,"_badgeInfoList","@\"NSArray\"");
-        if(![items isKindOfClass:NSArray.class]||items.count>800||rows+items.count>3000)return NO;
-        rows+=items.count;
+        BOOL active=index++==(NSUInteger)current;
+        // _badgeInfoList is nil by default until a category is naturally
+        // fetched; this is absence of evidence, NEVER evidence of ownership.
+        if(!items){if(active)currentPending=YES;continue;}
+        if(![items isKindOfClass:NSArray.class]||items.count>800||rows+items.count>3000){
+            MCDNativeBadgeWallStage=@"W4g 分类容量";return NO;
+        }
+        ++loaded;rows+=items.count;
         for(id entry in items){
+            if(object_getClass(entry)!=infoCls){MCDNativeBadgeWallStage=@"W4h 徽章模型";return NO;}
             BOOL on=NO;
             NSString *key=MCDReadExactObjectIvar(entry,infoCls,"_materialCode","@\"NSString\"");
-            if(!MCDNativeBadgeMaterial(key)||!MCDNativeBadgeUnlocked(entry,infoCls,&on))continue;
+            if(!MCDNativeBadgeMaterial(key))continue;
+            if(!MCDNativeBadgeUnlocked(entry,infoCls,&on)){MCDNativeBadgeWallStage=@"W4i 点亮状态";return NO;}
             key=[key copy];NSUInteger mask=[flags[key] unsignedIntegerValue];if(!mask)[order addObject:key];
             flags[key]=@(mask|(on?1:2));
         }
     }
+    // During a tab switch the previously fetched categories remain in
+    // the same native tab array. Recompute from those currently present
+    // rather than carrying our stale snapshot or requiring current loaded.
+    if(!loaded){MCDNativeBadgeWallStage=@"W4f 等待分类数据";return NO;}
     NSMutableArray *filtered=[NSMutableArray array];
     for(NSString *key in order)if([flags[key] unsignedIntegerValue]==1)[filtered addObject:key];
-    *orderOut=filtered;*earnedOut=[NSSet setWithArray:filtered];return YES;
+    *orderOut=filtered;*earnedOut=[NSSet setWithArray:filtered];*currentPendingOut=currentPending;return YES;
 }
 static void MCDNativeBadgeFindViews(UIView *v,UIWindow *w,Class lib,Class card,NSMutableArray *libs,NSMutableArray *cards,unsigned depth,NSUInteger *budget){
     if(!v||!*budget||depth>36||!MCDLive(v,w)||MCDSkipText(v))return;--*budget;
@@ -270,8 +320,8 @@ static void MCDNativeBadgeHarvestWall(UIWindow *w,UIViewController *wall){
     MCDNativeBadgeFindViews(wall.viewIfLoaded,w,libCls,cardCls,libs,cards,0,&budget);
     if(!budget||libs.count>1){MCDNativeBadgeWallStage=@"W2 扫描范围";MCDNativeBadgePrune(@[],[NSSet set]);MCDNativeBadgeUpdateFinding();return;}
     if(!libs.count){if(!MCDNativeBadgeEarned.count)MCDNativeBadgeWallStage=@"W3 未打开徽章库";return;} // closed library; stay in this already proven native session
-    UIView *library=libs.firstObject;NSArray *order=nil;NSSet *earned=nil;
-    if(!MCDNativeBadgeCatalog(library,&order,&earned)){MCDNativeBadgeWallStage=@"W4 目录结构";MCDNativeBadgePrune(@[],[NSSet set]);MCDNativeBadgeUpdateFinding();return;}
+    UIView *library=libs.firstObject;NSArray *order=nil;NSSet *earned=nil;BOOL currentPending=NO;
+    if(!MCDNativeBadgeCatalog(library,&order,&earned,&currentPending)){MCDNativeBadgePrune(@[],[NSSet set]);MCDNativeBadgeUpdateFinding();return;}
     MCDNativeBadgePrune(order,earned);
     if(!MCDNativeBadgeSamples)MCDNativeBadgeSamples=[NSMapTable weakToStrongObjectsMapTable];
     Class infoCls=NSClassFromString(@"MCDBadgeInfo");
@@ -305,7 +355,7 @@ static void MCDNativeBadgeHarvestWall(UIWindow *w,UIViewController *wall){
         if(thumbnail)MCDNativeBadgeImages[key]=thumbnail;
     }
     MCDNativeBadgeSelectDefault();MCDNativeBadgeUpdateFinding();
-    MCDNativeBadgeWallStage=!earned.count?@"W5 无通过校验的已拥有徽章":(!MCDNativeBadgeImages.count?@"W6 等待原生图片":@"W7 已采集");
+    MCDNativeBadgeWallStage=currentPending?@"W7a 已采集旧分类/等待当前分类":(!earned.count?@"W5 无通过校验的已拥有徽章":(!MCDNativeBadgeImages.count?@"W6 等待原生图片":@"W7 已采集"));
 }
 
 // ---- Independent, local SceneKit copy. No native renderer or URL loader. ----
@@ -588,14 +638,14 @@ static void MCDNativeBadgeHarvestDetail(UIViewController *detail){
 }
 
 // ----- Read-only root sampling and one preview view. -----
-static void MCDNativeBadgeForgetOnMineRebind(UIWindow *w,UIViewController *root,int route){
+static void MCDNativeBadgeForgetOnMineRebind(UIWindow *w,UIViewController *root,int route,NSString *reason){
     // After a settled pop, the independent no-gray window can outlive the
     // dedicated route. Only the same safe selected Mine root and window may
     // carry that scalar deadline across a table change. Never carry pixels,
     // route, account data, or re-arm/extend this existing deadline.
     CFTimeInterval neutral=(route==1&&MCDNativeBadgeOwner==root&&MCDNativeBadgeWindow==w&&
         MCDNativeBadgeRootScope(w,root))?MCDBadgeReturnNeutralDeadlineForRoot(root,w):0;
-    MCDNativeBadgePreviewForget();
+    MCDNativeBadgeForgetWithReason(reason);
     if(neutral>0)MCDBadgeReturnRestoreNeutralDeadline(root,w,neutral);
 }
 static void MCDNativeBadgePreviewRefresh(UIWindow *w,UIViewController *top){
@@ -628,16 +678,21 @@ static void MCDNativeBadgePreviewRefresh(UIWindow *w,UIViewController *top){
         Class detail=MCDExactAppClass(@"MCDBadgeDetailViewController",UIViewController.class);
         if(MCDNativeBadgePreviewEnabled&&actual&&((wall&&object_getClass(actual)==wall)||(detail&&object_getClass(actual)==detail)))
             MCDNativeBadgeRouteStage=MCDNativeBadgeRootScope(w,root)?@"P1 徽章路径校验":@"P2 根页范围校验";
-        MCDNativeBadgePreviewForget();return;
+        NSString *reason=@"X4 路径不再匹配";
+        if(MCDMenuPending||MCDSettings.presentingViewController||MCDSettings.isBeingPresented||
+           MCDSettings.isBeingDismissed||root.presentedViewController)reason=@"X1 设置或模态";
+        else if(!root||!w||root!=MCDNativeBadgeOwner||w!=MCDNativeBadgeWindow)reason=@"X2 根页或窗口变化";
+        else if(!MCDNativeBadgeRootScope(w,root))reason=@"X3 根页范围不满足";
+        MCDNativeBadgeForgetWithReason(reason);return;
     }
     if(route==2)MCDNativeBadgeRouteStage=@"P3 已进入徽章墙";
     else if(route==3)MCDNativeBadgeRouteStage=@"P4 已进入详情";
     if(!nativeTable||nativeTable!=MCDMineScopedTable||!MCDMineScopedIdentity(nativeTable)){
         if(route!=1)MCDNativeBadgeRouteStage=@"P5 原表校验";
-        MCDNativeBadgeForgetOnMineRebind(w,root,route);return;
+        MCDNativeBadgeForgetOnMineRebind(w,root,route,@"X5 原表校验失败");return;
     }
     if(MCDNativeBadgeOwner!=root||MCDNativeBadgeWindow!=w||MCDNativeBadgeOwnerTable!=nativeTable){
-        MCDNativeBadgeForgetOnMineRebind(w,root,route);
+        MCDNativeBadgeForgetOnMineRebind(w,root,route,@"X6 会话所有者变化");
         // Start an epoch only on the verified Mine root, never on a
         // detached/unknown badge page or another account's reused view.
         if(route!=1){MCDNativeBadgeRouteStage=@"P6 会话未建立";return;}
